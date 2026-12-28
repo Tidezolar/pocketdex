@@ -1,0 +1,165 @@
+# PocketDex 设计说明
+
+本文记录 PocketDex v0.1.0 的结构、数据模型、接口与安全边界，供二次开发和排查问题参考。面向使用者的安装与部署步骤见 [README](../README.md)。
+
+## 1. 目标与边界
+
+- **个人自托管**：一份服务只服务一个人，使用本机已有的 Codex app-server 与 Codex 登录状态。
+- **单进程、单用户**：一个 `python3 -m pocketdex serve` 进程同时托管 HTTP API、WebSocket 事件流和内置 PWA；没有中心数据库，状态保存在本地 JSON 文件。
+- **不启动 Agent**：只连接已有 app-server 的 Unix WebSocket，不拉起、不替换 Codex。
+- **移动优先**：前端是无构建的 ES Modules PWA，可直接添加到主屏幕；`/api` 之外的路径都回退到 `index.html`，路由由 hash 完成。
+
+## 2. 架构
+
+```text
+┌─────────────────────────── 手机浏览器 / PWA ───────────────────────────┐
+│ index.html · app.js（路由） · pages/{pair,home,project,chat,settings}  │
+│ markdown.js · ws.js（自动重连） · push.js · theme.js · sw.js          │
+└───────────────────────────────┬───────────────────────────────────────┘
+                     HTTPS / WebSocket（Bearer 令牌）
+┌───────────────────────────────┴───────────────────────────────────────┐
+│ pocketdex/web.py        aiohttp 应用：API、WS、静态资源、CSP           │
+│ pocketdex/bridge.py     核心桥接：项目、线程、轮次、审批、通知、监控    │
+│ pocketdex/notifications.py  Web Push（VAPID / RFC 8291）与 ntfy       │
+│ pocketdex/assets.py     上传资产 + 本地图片签名 URL                     │
+│ pocketdex/normalize.py  app-server 原始 payload → 前端消息块           │
+│ pocketdex/app_server.py app-server Unix WebSocket JSON-RPC 客户端      │
+│ pocketdex/{auth,store,config,events}.py  鉴权、状态、配置、事件总线      │
+└───────────────────────────────┬───────────────────────────────────────┘
+                     Unix WebSocket（JSON-RPC）
+                已有 Codex app-server（~/.codex/app-server-control/…）
+```
+
+| 模块 | 职责 |
+| --- | --- |
+| `config.py` | TOML 配置 + 环境变量 + 命令行覆盖；默认路径与端口。 |
+| `store.py` | `state.json` 原子写（临时文件 + `fsync` + `os.replace`）与 `fcntl` 文件锁；每次读取按 mtime 重新加载，因此 CLI 生成的配对码无需重启服务即可生效。 |
+| `auth.py` | 配对码、设备令牌、令牌哈希、HMAC 签名、配对限流。 |
+| `events.py` | 进程内发布/订阅总线，给每个 WebSocket 连接一个有界队列；队列满时丢弃最旧事件，慢客户端不会阻塞桥接。 |
+| `app_server.py` | app-server JSON-RPC 客户端：校验 socket 属主与类型、自动重连、请求超时；对客户端未实现的服务端请求按失败关闭处理。 |
+| `normalize.py` | 把线程、轮次、item 以及流式 delta 归一成稳定的前端块模型（文本、推理、命令、文件变更、搜索、计划等）。 |
+| `assets.py` | 上传图片与模型本地图片的存储、去重、类型/大小校验、签名 URL 校验。 |
+| `bridge.py` | 核心业务：项目、线程列表/详情/历史分页、发送、steer、中断、重命名、审批、完成监控与通知去重。 |
+| `notifications.py` | Web Push 订阅与发送、ntfy 发布、测试通知；完成通知带摘要与跳转链接。 |
+| `web.py` | 路由、鉴权中间件、Origin 校验、安全响应头、WebSocket、静态 PWA。 |
+| `cli.py` | `serve` / `pair` / `devices` / `doctor`。 |
+
+前端要点：
+
+- `web/js/app.js` 负责启动、登录态检查、WebSocket 生命周期与全局连接状态条。
+- `web/js/pages/chat.js` 负责消息流合并（按 item id 更新块）、流式节流渲染、向上滚动分页、附件上传、审批弹层、中断/steer、重命名。
+- `web/js/markdown.js` 使用本地 vendor（marked + DOMPurify + highlight.js），在严格 CSP 下渲染 Markdown 与 GFM 表格，并增强代码块复制、图片预览。
+- `web/sw.js` 缓存应用外壳；`index.html` 与 `sw.js` 响应 `Cache-Control: no-cache`，发布新前端时浏览器会重新校验脚本。
+
+## 3. 状态文件
+
+默认位于 `~/.local/state/pocketdex/`（目录权限 `0700`）：
+
+```text
+state.json     单用户状态
+state.lock     跨进程互斥锁
+assets/        上传图片与缓存的本地图片
+```
+
+`state.json` 主要字段：
+
+| 字段 | 说明 |
+| --- | --- |
+| `secret` | 服务端随机密钥（首次生成），用于设备令牌哈希、资源 URL 签名。 |
+| `server_name` | 服务器显示名，默认取主机名。 |
+| `devices[]` | 已配对设备：`id`、`name`、令牌哈希、`created_at`、`last_seen_at`、`revoked_at`。 |
+| `pair_codes[]` | 未使用/已过期的配对码记录（存哈希，带过期时间与备注）。 |
+| `projects[]` | 用户添加的项目目录。 |
+| `settings.ntfy` | `enabled`、`url`、`topic`、`token`。 |
+| `settings.webpush` | `enabled`。 |
+| `vapid` | 首次需要时生成的 VAPID 公私钥。 |
+| `push_subscriptions[]` | 浏览器 Web Push 订阅（endpoint、keys、UA 等）。 |
+| `notified[]` | 已通知过的 `threadId:turnId` 键（有上限），用于监控轮询去重，并兼任首次启动时的基线。 |
+| `meta` | 预留扩展。 |
+
+## 4. HTTP API
+
+除 `/api/info`、`/api/health`、`/api/pair` 外，所有 `/api/*` 都需要 `Authorization: Bearer <设备令牌>`；写操作额外校验 `Origin`（同源或缺失时放行）。
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET /api/info` | 应用名、版本、协议版本、服务器名、是否已有设备等公开信息。 |
+| `GET /api/health` | `{ok, version, app_server:{connected}}`。 |
+| `POST /api/pair` | 用一次性配对码换取设备令牌；失败限流。 |
+| `GET /api/me` | 当前设备信息。 |
+| `GET /api/devices` / `DELETE /api/devices/{id}` | 列出 / 撤销设备。 |
+| `POST /api/logout` | 撤销当前设备令牌。 |
+| `GET/POST/DELETE /api/projects` | 项目列表、添加项目目录、移除项目。 |
+| `GET /api/fs/dirs?path=` | 服务器目录浏览（受限于用户家目录与已配置目录）。 |
+| `GET /api/threads?cwd=&cursor=&limit=` | 线程列表（按项目目录过滤、分页）。 |
+| `GET /api/threads/{tid}` | 线程详情与状态。 |
+| `GET /api/threads/{tid}/turns?cursor=&limit=` | 历史轮次分页，返回 `items` 与 `next_cursor`（游标原样透传给 app-server）。 |
+| `POST /api/threads/{tid}/messages` | 发送消息：空闲时启动新轮次，运行中则作为补充要求（steer）；支持文本与已上传图片。 |
+| `POST /api/threads/{tid}/interrupt` | 中断当前轮次。 |
+| `POST /api/threads/{tid}/rename` | 重命名线程。 |
+| `GET /api/approvals` / `POST /api/approvals/{id}` | 待处理审批列表 / 提交决定（允许或拒绝）。 |
+| `POST /api/uploads` | 上传图片（multipart），返回资产 id 与签名 URL。 |
+| `GET /api/assets/{id}?sig=…` | 读取上传资产（签名 URL）。 |
+| `GET /api/local-image?path=…&sig=…` | 读取 Codex 生成的本地图片（签名绑定路径）。 |
+| `GET /api/notifications/status` | Web Push 订阅数、VAPID 公钥、ntfy 配置状态。 |
+| `GET /api/notifications/vapid` | 获取 VAPID 公钥。 |
+| `PUT /api/notifications/settings` | 保存 ntfy / Web Push 开关。 |
+| `POST /api/notifications/subscribe` / `unsubscribe` | 注册 / 移除浏览器推送订阅。 |
+| `POST /api/notifications/test` | 发送测试通知。 |
+
+错误统一为 JSON：`{error, code}`，并带合适的状态码（`400`、`401`、`403`、`404`、`409`、`413`、`429` 等）。
+
+## 5. WebSocket 事件流
+
+连接 `GET /api/ws`，令牌可通过 `Authorization: Bearer`、`Sec-WebSocket-Protocol: pocketdex.v1, token.<token>` 或 `?token=` 传递。连接后服务端先发 `hello`：
+
+```json
+{"type":"hello","app":"pocketdex","version":"0.1.0","protocol":1,"app_server_connected":true,"server_time":1730000000.0}
+```
+
+客户端可发送 `{"type":"ping"}`，服务端回 `{"type":"pong","ts":…}`。其余为服务端推送事件，前端按 `type` 分发：
+
+| 事件 | 含义 |
+| --- | --- |
+| `connection` | app-server 连接状态变化。 |
+| `thread.updated` / `thread.removed` / `thread.name` | 线程列表或标题变化。 |
+| `thread.status` | 线程运行状态（`running`、`idle` 等）。 |
+| `turn.started` / `turn.completed` / `turn.error` | 轮次生命周期；`turn.completed` 带归一化后的 `turn` 与最终状态。 |
+| `item.started` / `item.completed` | 消息块出现或定稿（文本、命令、文件变更、搜索、推理等）。 |
+| `item.delta` | 流式增量，`kind` 为 `text` / `reasoning` / `command_output`。 |
+| `turn.plan` | 任务计划更新。 |
+| `approval.requested` / `approval.resolved` | 审批请求与结果。 |
+| `notify` | 应用内完成通知（与推送内容一致）。 |
+
+## 6. 对话与通知流程
+
+1. **打开对话**：`GET /api/threads/{tid}` 取线程详情，`GET /api/threads/{tid}/turns?limit=8` 取最近轮次；向上滚动时带 `next_cursor` 继续取更早轮次。归一化后的块渲染为 Markdown / 代码块 / 表格 / 图片 / 命令卡 / 搜索卡 / 推理块。
+2. **发送**：空闲时 `POST messages` 启动新轮次，前端从 `item.delta` 流式追加；运行中发送同一接口会转成 `turn/steer`，提示“补充要求，引导当前任务”。若轮次在该过程中结束，返回 `409 steer_failed`，前端提示重试。
+3. **中断**：`POST interrupt` 后由事件流送达 `turn.completed`（状态 `interrupted`），界面标注“已中断”。
+4. **后台完成监控**：服务启动时把已有终态轮次记为基线（不重复通知）；之后每 `poll_interval` 秒只检查 `updatedAt` 变化且存在运行中轮次的线程，轮次转为终态时发通知，用 `threadId:turnId` 去重并持久化。通知内容包含线程标题、状态与 `notify_excerpt` 长度的摘要；`public_url` 存在时附绝对跳转链接。
+5. **推送**：Web Push 走 VAPID（RFC 8291 加密），失效订阅（404/410）自动清理；ntfy 走 HTTP 发布，可带 Bearer 令牌。推送失败只记日志，不影响对话。
+
+## 7. 安全边界
+
+- 默认只绑定 `127.0.0.1`；远程访问交给 Tailscale / WireGuard / nginx+HTTPS / SSH 隧道，公网暴露需要额外 HTTPS。
+- 配对码一次性、默认 10 分钟过期；配对失败按来源限流；设备令牌只在配对响应中出现一次，服务端仅存哈希；撤销即时生效。
+- 图片等资源不使用会话令牌，而是使用能力 URL：资产 id 不可枚举，`sig = HMAC(secret, 资产或规范化路径)`；签名长度固定校验，路径必须是规范化后的真实路径。
+- 请求体大小上限：上传受 `max_upload_bytes` 限制，WebSocket 单条消息 1 MB。
+- 响应头：严格 CSP（`script-src 'self'`，无内联脚本；`img-src 'self' data:`）、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`Permissions-Policy`、`/api/*` `Cache-Control: no-store`。
+- 连接 app-server 前检查 socket 属主为当前用户且为 Unix socket；未实现的服务端请求一律拒绝，避免被恶意或异常消息引导。
+
+## 8. 部署
+
+- `scripts/install.sh`：检查 Python ≥ 3.11 与依赖，写入 `~/.config/pocketdex/config.toml`（如不存在），用仓库路径和 Python 路径替换 `contrib/pocketdex.service` 占位符，`systemctl --user enable --now pocketdex.service` 并自检 `/api/health`；支持 `--no-start` 与 `--uninstall`。
+- 服务单元为 systemd 用户服务（`WantedBy=default.target`），需要用户 linger 保持常驻：`loginctl enable-linger "$USER"`。
+- 日志：`journalctl --user -u pocketdex.service -f`。
+- 升级：`git pull` 后 `systemctl --user restart pocketdex.service`；前端文件变更时 Service Worker 会在下次加载校验 `sw.js` / 页面资源，必要时刷新一次页面。
+- 备份：复制 `~/.local/state/pocketdex/` 即可（含设备令牌、VAPID 密钥、上传资产）；`config.toml` 单独保存。
+
+## 9. 测试策略
+
+- `tests/fake_app_server.py`：进程内异步 WebSocket JSON-RPC 服务，模拟 app-server 的线程、轮次、流式 item、审批等；
+- `tests/fake_codex.py`：可执行假 `codex`，支持线程列表/详情/发送/中断（含逐行输出用于中断测试）；
+- 单元与集成测试覆盖：配对与令牌、状态锁与原子写、归一化与资产签名、通知（Web Push/ntfy 返回值与过期订阅清理）、app-server 客户端、桥接（分页、发送、中断、审批、监控基线与去重）、Web API（鉴权、Origin、上传、配对限流、WS hello/ping、退出登录）。
+- `scripts/smoke.py` 对真实实例做端到端冒烟：只读检查（health/info/pair/me/projects/threads/turns 分页/目录浏览/WS hello+ping），可选 `--message` 创建真实廉价轮次并等待流式完成，`--interrupt-message` 验证中断，默认结束注销临时设备。
+- 本地（非 POSIX）运行时，依赖 `fcntl` 的少数用例会跳过，其余照常运行。

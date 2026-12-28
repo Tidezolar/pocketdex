@@ -1,0 +1,280 @@
+"""normalize.py + assets.py: item mapping, uploads, signed local image URLs."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from urllib.parse import parse_qs, urlsplit
+
+from pocketdex.assets import AssetError, AssetStore, sniff_image
+from pocketdex.normalize import (
+    normalize_item,
+    normalize_turn,
+    thread_summary,
+    turn_error_text,
+    turn_final_text,
+)
+from pocketdex.store import Store
+
+PNG_BYTES = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
+    b"\x00\x00\x00\rIDATx\x9cc\xf8\xcf\xc0\xf0\x1f\x00\x05\x00\x01\xff\x89\x99=\x1d\x00\x00\x00\x00IEND\xaeB`\x82"
+)
+JPEG_BYTES = b"\xff\xd8\xff\xe0" + b"\x00" * 32
+GIF_BYTES = b"GIF89a" + b"\x00" * 16
+WEBP_BYTES = b"RIFF\x10\x00\x00\x00WEBP" + b"\x00" * 16
+
+
+class AssetTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = Store(Path(self.tmp.name) / "state")
+        self.assets = AssetStore(Path(self.tmp.name) / "state", self.store, max_bytes=1024)
+        self.home_tmp = tempfile.TemporaryDirectory(dir=Path.home())
+        self.addCleanup(self.home_tmp.cleanup)
+        self.home = Path(self.home_tmp.name)
+        self.local_png = self.home / "shot.png"
+        self.local_png.write_bytes(PNG_BYTES)
+
+    def test_sniff_image_magic(self):
+        self.assertEqual(sniff_image(PNG_BYTES)[0], "image/png")
+        self.assertEqual(sniff_image(JPEG_BYTES)[0], "image/jpeg")
+        self.assertEqual(sniff_image(GIF_BYTES)[0], "image/gif")
+        self.assertEqual(sniff_image(WEBP_BYTES)[0], "image/webp")
+        self.assertIsNone(sniff_image(b"<svg></svg>"))
+        self.assertIsNone(sniff_image(b""))
+
+    def test_save_and_verify_asset(self):
+        saved = self.assets.save_bytes(PNG_BYTES)
+        self.assertRegex(saved["id"], r"^[a-f0-9]{24}$")
+        self.assertEqual(saved["mime"], "image/png")
+        self.assertEqual(saved["size"], len(PNG_BYTES))
+        self.assertTrue(saved["url"].startswith(f"/api/assets/{saved['id']}?sig="))
+        signature = parse_qs(urlsplit(saved["url"]).query)["sig"][0]
+        path = self.assets.verify_asset(saved["id"], signature)
+        self.assertIsNotNone(path)
+        self.assertEqual(path.read_bytes(), PNG_BYTES)
+        self.assertIsNone(self.assets.verify_asset(saved["id"], signature + "0"))
+        self.assertIsNone(self.assets.verify_asset("0" * 24, signature))
+        self.assertEqual(self.assets.mime_for(path), "image/png")
+
+    def test_rejects_bad_uploads(self):
+        with self.assertRaises(AssetError):
+            self.assets.save_bytes(b"")
+        with self.assertRaises(AssetError) as ctx:
+            self.assets.save_bytes(b"not an image")
+        self.assertEqual(ctx.exception.status, 400)
+        with self.assertRaises(AssetError) as ctx:
+            self.assets.save_bytes(PNG_BYTES + b"\x00" * 2048)
+        self.assertEqual(ctx.exception.status, 413)
+
+    def test_local_image_url_and_verification(self):
+        url = self.assets.local_image_url(str(self.local_png))
+        self.assertIsNotNone(url)
+        self.assertTrue(url.startswith("/api/local-image?path="))
+        query = parse_qs(urlsplit(url).query)
+        self.assertEqual(query["path"][0], str(self.local_png.resolve()))
+        resolved = self.assets.verify_local_request(query["path"][0], query["sig"][0])
+        self.assertEqual(resolved, self.local_png.resolve())
+        # Only the canonical resolved path spelling is accepted (no path aliasing).
+        self.assertIsNone(
+            self.assets.verify_local_request(f"{self.local_png.parent}/./{self.local_png.name}", query["sig"][0])
+        )
+        # Signature is bound to the exact resolved path and purpose.
+        self.assertIsNone(self.assets.verify_local_request(query["path"][0], query["sig"][0][:-1]))
+        other_image = self.home / "other.png"
+        other_image.write_bytes(PNG_BYTES)
+        self.assertIsNone(self.assets.verify_local_request(str(other_image.resolve()), query["sig"][0]))
+        self.assertIsNone(self.assets.verify_local_request(str(other_image), query["sig"][0]))
+        # Non-image, directory, missing and ~ paths are rejected.
+        other = self.home / "notes.txt"
+        other.write_text("hi", encoding="utf-8")
+        self.assertIsNone(self.assets.local_image_url(str(other)))
+        self.assertIsNone(self.assets.local_image_url(str(self.home)))
+        self.assertIsNone(self.assets.local_image_url(str(self.home / "missing.png")))
+        self.assertIsNone(self.assets.local_image_url("shot.png"))
+        self.assertIsNone(self.assets.local_image_url("https://example.com/a.png"))
+
+    @unittest.skipIf(os.name == "nt", "Windows temp dir lives under HOME; needs POSIX /tmp")
+    def test_local_image_outside_home_rejected(self):
+        with tempfile.TemporaryDirectory() as outside:
+            image = Path(outside) / "outside.png"
+            image.write_bytes(PNG_BYTES)
+            self.assertIsNone(self.assets.local_image_url(str(image)))
+            self.assertIsNone(self.assets.verify_local_request(str(image.resolve()), "0" * 24))
+
+    @unittest.skipIf(os.name == "nt", "file:// URL parsing is POSIX-oriented here")
+    def test_local_image_accepts_file_url(self):
+        url = self.assets.local_image_url(f"file://{self.local_png}")
+        self.assertIsNotNone(url)
+        query = parse_qs(urlsplit(url).query)
+        self.assertEqual(self.assets.verify_local_request(query["path"][0], query["sig"][0]), self.local_png.resolve())
+
+    def test_rewrite_markdown_images(self):
+        text = (
+            "看图 ![截图]({path}) 和 ![远程](https://example.com/a.png) 以及 ![数据](data:image/png;base64,AAAA)\n"
+            "```markdown\n![代码里]({path})\n```\n"
+            "![已有](/api/assets/abcdefabcdefabcdefabcdef?sig=abc)\n"
+            "![尖括号](<{path}>)"
+        ).format(path=self.local_png)
+        rewritten = self.assets.rewrite_markdown_images(text)
+        lines = rewritten.split("\n")
+        self.assertIn("/api/local-image?path=", lines[0])
+        self.assertIn("![截图](", lines[0])
+        self.assertIn("https://example.com/a.png", lines[0])
+        self.assertIn("data:image/png;base64,AAAA", lines[0])
+        # code fence is untouched
+        self.assertEqual(lines[1], "```markdown")
+        self.assertEqual(lines[2], f"![代码里]({self.local_png})")
+        self.assertEqual(lines[3], "```")
+        self.assertEqual(lines[4], "![已有](/api/assets/abcdefabcdefabcdefabcdef?sig=abc)")
+        self.assertIn("![尖括号](/api/local-image?path=", lines[5])
+        # Text without markdown images is returned unchanged.
+        self.assertEqual(self.assets.rewrite_markdown_images("plain"), "plain")
+
+
+class NormalizeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = Store(Path(self.tmp.name) / "state")
+        self.assets = AssetStore(Path(self.tmp.name) / "state", self.store)
+        self.home_tmp = tempfile.TemporaryDirectory(dir=Path.home())
+        self.addCleanup(self.home_tmp.cleanup)
+        self.local_png = Path(self.home_tmp.name) / "gen.png"
+        self.local_png.write_bytes(PNG_BYTES)
+
+    def test_thread_summary(self):
+        row = {
+            "id": "thr_abc", "name": "  修复构建  ", "preview": "line1\nline2", "cwd": "/home/u/proj",
+            "status": {"type": "active", "activeFlags": ["waitingOnApproval"]},
+            "createdAt": 10, "updatedAt": 20, "recencyAt": 30, "model": "gpt", "source": "vscode", "ephemeral": False,
+        }
+        summary = thread_summary(row)
+        self.assertEqual(summary["title"], "修复构建")
+        self.assertEqual(summary["preview"], "line1 line2")
+        self.assertEqual(summary["project"], "proj")
+        self.assertTrue(summary["active"])
+        self.assertEqual(summary["active_flags"], ["waitingOnApproval"])
+        self.assertEqual(summary["recency_at"], 30)
+        empty = thread_summary({"id": "x", "cwd": "", "status": {"type": "idle"}, "updatedAt": 5})
+        self.assertEqual(empty["title"], "新对话")
+        self.assertEqual(empty["recency_at"], 5)
+        self.assertFalse(empty["active"])
+
+    def test_user_message_with_local_image(self):
+        item = {
+            "type": "userMessage", "id": "u1",
+            "content": [
+                {"type": "text", "text": "看看这个"},
+                {"type": "localImage", "path": str(self.local_png)},
+                {"type": "image", "url": "https://example.com/a.png"},
+            ],
+        }
+        result = normalize_item(item, self.assets)
+        self.assertEqual(result["type"], "user")
+        self.assertEqual(result["text"], "看看这个")
+        self.assertEqual(len(result["images"]), 2)
+        self.assertIn("/api/local-image?path=", result["images"][0])
+        self.assertEqual(result["images"][1], "https://example.com/a.png")
+
+    def test_agent_message_rewrites_markdown_images(self):
+        text = f"结果：![图]({self.local_png})"
+        result = normalize_item({"type": "agentMessage", "id": "a1", "text": text, "phase": "final_answer"}, self.assets)
+        self.assertEqual(result["type"], "assistant")
+        self.assertEqual(result["phase"], "final_answer")
+        self.assertIn("/api/local-image?path=", result["text"])
+
+    def test_reasoning_empty_is_skipped(self):
+        self.assertIsNone(normalize_item({"type": "reasoning", "id": "r0", "summary": [], "content": []}, self.assets))
+        self.assertIsNone(normalize_item({"type": "reasoning", "id": "r0", "summary": ["  "], "content": [""]}, self.assets))
+        result = normalize_item({"type": "reasoning", "id": "r1", "summary": ["思考"], "content": ["细节"]}, self.assets)
+        self.assertEqual(result["type"], "reasoning")
+        self.assertEqual(result["summary"], ["思考"])
+        self.assertEqual(result["text"], "细节")
+
+    def test_command_execution(self):
+        item = {
+            "type": "commandExecution", "id": "c1", "command": "ls -la", "cwd": "/tmp",
+            "status": "completed", "exitCode": 0, "durationMs": 12, "aggregatedOutput": "a\nb",
+            "startedAtMs": 1700000000000,
+        }
+        result = normalize_item(item, self.assets)
+        self.assertEqual(result["type"], "command")
+        self.assertEqual(result["output"], "a\nb")
+        self.assertEqual(result["exit_code"], 0)
+        self.assertEqual(result["duration_ms"], 12)
+        self.assertFalse(result["truncated"])
+        self.assertEqual(result["at_ms"], 1700000000000)
+        long_item = dict(item, aggregatedOutput="x" * 13000)
+        truncated = normalize_item(long_item, self.assets)
+        self.assertTrue(truncated["truncated"])
+        self.assertIn("已截断", truncated["output"])
+        self.assertLess(len(truncated["output"]), 12200)
+
+    def test_file_change_accepts_dict_kind(self):
+        item = {
+            "type": "fileChange", "id": "f1", "status": "completed",
+            "changes": [
+                {"path": "/a.py", "kind": {"type": "add"}, "diff": "+x"},
+                {"path": "/b.py", "kind": "delete", "diff": ""},
+            ],
+        }
+        result = normalize_item(item, self.assets)
+        self.assertEqual(result["type"], "file_change")
+        self.assertEqual([c["kind"] for c in result["changes"]], ["add", "delete"])
+        self.assertEqual(result["changes"][0]["diff"], "+x")
+
+    def test_tools_web_search_and_images(self):
+        tool = normalize_item({"type": "mcpToolCall", "id": "t1", "server": "gh", "tool": "search",
+                               "arguments": {"q": "x"}, "status": "failed",
+                               "error": {"message": "boom"}}, self.assets)
+        self.assertEqual(tool["type"], "tool")
+        self.assertEqual(tool["name"], "gh.search")
+        self.assertIn('"q": "x"', tool["detail"])
+        self.assertEqual(tool["error"], "boom")
+        self.assertEqual(normalize_item({"type": "dynamicToolCall", "id": "t2", "tool": "calc", "status": "completed"}, self.assets)["name"], "calc")
+        collab = normalize_item({"type": "collabAgentToolCall", "id": "t3", "tool": "spawn", "prompt": "do x", "status": "completed"}, self.assets)
+        self.assertEqual(collab["name"], "agent.spawn")
+        search = normalize_item({"type": "webSearch", "id": "w1", "query": "pocketdex",
+                                 "action": {"type": "openPage", "url": "https://example.com"}}, self.assets)
+        self.assertEqual(search["type"], "web_search")
+        self.assertEqual(search["url"], "https://example.com")
+        generated = normalize_item({"type": "imageGeneration", "id": "g1", "savedPath": str(self.local_png),
+                                    "status": "completed", "revisedPrompt": "cat"}, self.assets)
+        self.assertEqual(generated["type"], "image")
+        self.assertIn("/api/local-image?path=", generated["url"])
+        viewed = normalize_item({"type": "imageView", "id": "v1", "path": str(self.local_png)}, self.assets)
+        self.assertEqual(viewed["type"], "image")
+        plan = normalize_item({"type": "plan", "id": "p1", "text": "1. do"}, self.assets)
+        self.assertEqual(plan["text"], "1. do")
+        self.assertEqual(normalize_item({"type": "contextCompaction", "id": "n1"}, self.assets)["type"], "note")
+        self.assertEqual(normalize_item({"type": "subAgentActivity", "id": "n2", "kind": "started"}, self.assets)["text"], "子代理活动：started")
+        self.assertIsNone(normalize_item({"type": "hookPrompt", "id": "h1"}, self.assets))
+        self.assertIsNone(normalize_item({"type": "brandNewItemType", "id": "x"}, self.assets))
+
+    def test_normalize_turn_and_text_helpers(self):
+        turn = {
+            "id": "turn1", "status": "completed", "startedAt": 100, "completedAt": 200, "durationMs": 100,
+            "items": [
+                {"type": "userMessage", "id": "u1", "content": [{"type": "text", "text": "hi"}]},
+                {"type": "agentMessage", "id": "a1", "text": "working", "phase": "commentary"},
+                {"type": "reasoning", "id": "r1", "summary": [], "content": []},
+                {"type": "agentMessage", "id": "a2", "text": "final answer", "phase": "final_answer"},
+            ],
+        }
+        normalized = normalize_turn(turn, self.assets)
+        self.assertEqual([i["type"] for i in normalized["items"]], ["user", "assistant", "assistant"])
+        self.assertEqual(normalized["duration_ms"], 100)
+        self.assertEqual(turn_final_text(turn), "final answer")
+        failed = {"id": "t2", "status": "failed", "error": {"message": "rate limited"}, "items": []}
+        self.assertEqual(normalize_turn(failed, self.assets)["error"], "rate limited")
+        self.assertEqual(turn_error_text(failed), "rate limited")
+        fallback = {"items": [{"type": "agentMessage", "text": "partial", "phase": "commentary"}]}
+        self.assertEqual(turn_final_text(fallback), "partial")
+
+
+if __name__ == "__main__":
+    unittest.main()

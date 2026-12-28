@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pocketdex"
+version = "0.1.0"
+description = "Self-hosted single-user mobile PWA for Codex on your own Linux server"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "aiohttp>=3.9",
+    "cryptography>=41",
+]
+
+[project.scripts]
+pocketdex = "pocketdex.cli:main"
+
+[tool.setuptools]
+packages = ["pocketdex"]

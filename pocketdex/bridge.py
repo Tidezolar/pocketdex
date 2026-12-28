@@ -1,0 +1,827 @@
+"""Core bridge: projects, threads, turns, approvals and notifications.
+
+Everything the phone API needs is expressed here on top of an
+:class:`~pocketdex.app_server.AppServerClient`; the HTTP layer stays thin.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+from pathlib import Path
+import re
+import time
+
+from . import VERSION
+from .app_server import AppServerClient, AppServerDisconnected, AppServerError, RpcError
+from .assets import AssetStore
+from .config import Config
+from .events import EventBus
+from .normalize import normalize_item, normalize_turn, thread_summary, turn_error_text, turn_final_text
+from .notifications import Notifier, strip_markdown
+from .store import Store
+
+log = logging.getLogger("pocketdex.bridge")
+
+THREAD_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,100}$")
+TERMINAL = ("completed", "failed", "interrupted")
+MAX_TEXT_LENGTH = 50000
+MAX_IMAGES_PER_MESSAGE = 8
+
+
+class BridgeError(Exception):
+    def __init__(self, message: str, status: int = 400, code: str = "bad_request"):
+        super().__init__(message)
+        self.message = message
+        self.status = int(status)
+        self.code = code
+
+
+def safe_directory(value) -> Path:
+    """Resolve a directory that must exist, belong to the user and live under HOME."""
+    home = Path.home().resolve()
+    if not isinstance(value, str) or not value.strip():
+        raise BridgeError("路径不能为空", 400, "invalid_path")
+    try:
+        path = Path(value).expanduser().resolve(strict=True)
+    except (OSError, RuntimeError):
+        raise BridgeError("目录不存在或无法访问", 400, "invalid_path")
+    try:
+        path.relative_to(home)
+    except ValueError:
+        raise BridgeError("目录必须位于用户主目录下", 403, "outside_home")
+    if not path.is_dir():
+        raise BridgeError("不是目录", 400, "invalid_path")
+    if hasattr(os, "getuid"):
+        try:
+            if path.stat().st_uid != os.getuid():
+                raise BridgeError("目录所有者不匹配", 403, "owner_mismatch")
+        except OSError:
+            raise BridgeError("目录无法访问", 400, "invalid_path")
+    return path
+
+
+def optional_directory(value) -> str | None:
+    try:
+        return str(safe_directory(value))
+    except BridgeError:
+        return None
+
+
+def validate_thread_id(tid) -> str:
+    if not isinstance(tid, str) or not THREAD_ID_RE.match(tid):
+        raise BridgeError("对话编号格式不正确", 400, "invalid_thread")
+    return tid
+
+
+class Bridge:
+    def __init__(
+        self,
+        client: AppServerClient,
+        store: Store,
+        config: Config,
+        bus: EventBus,
+        assets: AssetStore,
+        notifier: Notifier,
+    ):
+        self.client = client
+        self.store = store
+        self.config = config
+        self.bus = bus
+        self.assets = assets
+        self.notifier = notifier
+        self._active_turns: dict[str, str] = {}
+        self._thread_locks: dict[str, asyncio.Lock] = {}
+        self._approvals: dict[str, dict] = {}
+        self._approval_futures: dict[str, asyncio.Future] = {}
+        self._approval_seq = 0
+        self._request_to_approval: dict = {}
+        self._monitor_task: asyncio.Task | None = None
+        self._monitor_baseline_done = False
+        self._poll_cache: dict[str, float] = {}
+        self._notified_memory: set[str] = set()
+        self._started_at = time.time()
+        self._closed = False
+
+    # -- lifecycle -------------------------------------------------------
+    async def start(self) -> None:
+        self.client.on_notification = self.on_app_notification
+        self.client.on_request = self.on_app_request
+        self.client.on_state = self.on_app_state
+        await self.client.start()
+        if self.config.monitor_enabled:
+            self._monitor_task = asyncio.create_task(self._monitor_loop(), name="pocketdex-monitor")
+
+    async def stop(self) -> None:
+        self._closed = True
+        task, self._monitor_task = self._monitor_task, None
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+        for approval_id, future in list(self._approval_futures.items()):
+            if not future.done():
+                future.set_result("cancel")
+        self._approval_futures.clear()
+        self._approvals.clear()
+        await self.client.stop()
+
+    # -- helpers ---------------------------------------------------------
+    def _publish(self, event: dict) -> None:
+        event.setdefault("ts", time.time())
+        self.bus.publish(event)
+
+    def _lock_for(self, key: str) -> asyncio.Lock:
+        lock = self._thread_locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._thread_locks[key] = lock
+        return lock
+
+    async def _call(self, method: str, params: dict, timeout: float = 30.0):
+        try:
+            return await self.client.call(method, params, timeout=timeout)
+        except AppServerDisconnected:
+            raise BridgeError("Codex app-server 未连接，请稍后重试", 503, "app_server_unavailable")
+        except RpcError as error:
+            raise BridgeError(f"Codex 拒绝了请求：{error.message[:200]}", 502, "app_server_rejected")
+        except AppServerError:
+            raise BridgeError("Codex app-server 请求失败或超时", 504, "app_server_timeout")
+
+    async def _catalog_raw(self) -> list[dict]:
+        rows: list[dict] = []
+        cursor = None
+        seen_cursors: set[str] = set()
+        try:
+            for _ in range(10):
+                params = {"limit": 100, "sourceKinds": []}
+                if cursor:
+                    params["cursor"] = cursor
+                page = await self._call("thread/list", params, timeout=25)
+                batch = page.get("data") or []
+                if not isinstance(batch, list):
+                    break
+                rows.extend(row for row in batch if isinstance(row, dict))
+                cursor = page.get("nextCursor")
+                if not cursor or cursor in seen_cursors or not batch:
+                    break
+                seen_cursors.add(cursor)
+        except BridgeError:
+            raise
+        except Exception as error:  # noqa: BLE001
+            raise BridgeError("读取对话列表失败", 502, "catalog_failed") from error
+        best: dict[str, dict] = {}
+        for row in rows:
+            tid = row.get("id")
+            if not tid:
+                continue
+            previous = best.get(tid)
+            if previous is None or (row.get("updatedAt") or 0) >= (previous.get("updatedAt") or 0):
+                best[tid] = row
+        return list(best.values())
+
+    async def _get_thread_row(self, tid: str) -> dict:
+        validate_thread_id(tid)
+        try:
+            result = await self._call("thread/read", {"threadId": tid}, timeout=20)
+        except BridgeError as error:
+            if error.code == "app_server_rejected":
+                raise BridgeError("未找到该对话（可能已归档或被移除）", 404, "thread_not_found")
+            raise
+        thread = (result or {}).get("thread") if isinstance(result, dict) else None
+        if not isinstance(thread, dict) or thread.get("id") != tid:
+            raise BridgeError("未找到该对话（可能已归档或被移除）", 404, "thread_not_found")
+        return thread
+
+    async def _turns_page(self, tid: str, limit: int = 8, cursor: str | None = None,
+                          view: str = "full") -> dict:
+        params = {
+            "threadId": tid,
+            "limit": max(1, min(int(limit), 20)),
+            "sortDirection": "desc",
+            "itemsView": view,
+        }
+        if cursor:
+            params["cursor"] = cursor
+        try:
+            result = await self._call("thread/turns/list", params, timeout=30)
+        except BridgeError as error:
+            if error.code == "app_server_rejected":
+                raise BridgeError("读取对话历史失败：对话可能已不存在", 404, "turns_unavailable")
+            raise
+        if not isinstance(result, dict):
+            return {"data": [], "nextCursor": None}
+        return result
+
+    # -- app-server events ----------------------------------------------
+    def on_app_state(self, connected: bool, error: str) -> None:
+        self._publish({
+            "type": "connection",
+            "app_server_connected": bool(connected),
+            "error": error or "",
+        })
+
+    def on_app_notification(self, method: str, params: dict) -> None:
+        try:
+            self._handle_notification(method, params)
+        except Exception:  # noqa: BLE001
+            log.exception("failed handling notification %s", method)
+
+    def _handle_notification(self, method: str, params: dict) -> None:
+        if method == "turn/started":
+            tid = params.get("threadId")
+            turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
+            if tid and turn.get("id"):
+                self._active_turns[tid] = turn["id"]
+            self._publish({"type": "turn.started", "thread_id": tid, "turn": normalize_turn(turn, self.assets)})
+        elif method == "item/started":
+            item = normalize_item(params.get("item") or {}, self.assets)
+            if item is not None:
+                self._publish({"type": "item.started", "thread_id": params.get("threadId"),
+                               "turn_id": params.get("turnId"), "item": item})
+        elif method == "item/completed":
+            item = normalize_item(params.get("item") or {}, self.assets)
+            if item is not None:
+                self._publish({"type": "item.completed", "thread_id": params.get("threadId"),
+                               "turn_id": params.get("turnId"), "item": item})
+        elif method == "item/agentMessage/delta":
+            self._publish({"type": "item.delta", "kind": "text", "thread_id": params.get("threadId"),
+                           "turn_id": params.get("turnId"), "item_id": params.get("itemId"),
+                           "delta": params.get("delta") or ""})
+        elif method == "item/reasoning/summaryTextDelta":
+            self._publish({"type": "item.delta", "kind": "reasoning", "thread_id": params.get("threadId"),
+                           "turn_id": params.get("turnId"), "item_id": params.get("itemId"),
+                           "delta": params.get("delta") or ""})
+        elif method == "item/commandExecution/outputDelta":
+            delta = params.get("delta") or ""
+            self._publish({"type": "item.delta", "kind": "command_output", "thread_id": params.get("threadId"),
+                           "turn_id": params.get("turnId"), "item_id": params.get("itemId"), "delta": delta})
+        elif method == "turn/completed":
+            tid = params.get("threadId")
+            turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
+            self._active_turns.pop(tid, None)
+            normalized = normalize_turn(turn, self.assets)
+            self._publish({"type": "turn.completed", "thread_id": tid, "turn": normalized})
+            asyncio.create_task(self._notify_terminal(tid, turn))
+        elif method == "thread/status/changed":
+            tid = params.get("threadId")
+            status = params.get("status") if isinstance(params.get("status"), dict) else {}
+            kind = status.get("type") or "unknown"
+            if kind != "active":
+                self._active_turns.pop(tid, None)
+            self._publish({"type": "thread.status", "thread_id": tid, "status": kind,
+                           "active_flags": status.get("activeFlags") or []})
+        elif method == "thread/name/updated":
+            self._publish({"type": "thread.name", "thread_id": params.get("threadId"),
+                           "name": params.get("threadName") or ""})
+        elif method == "turn/plan/updated":
+            self._publish({"type": "turn.plan", "thread_id": params.get("threadId"),
+                           "turn_id": params.get("turnId"), "explanation": params.get("explanation"),
+                           "plan": params.get("plan") or []})
+        elif method == "error":
+            error = params.get("error")
+            message = error.get("message") if isinstance(error, dict) else str(error or "")
+            self._publish({"type": "turn.error", "thread_id": params.get("threadId"),
+                           "turn_id": params.get("turnId"), "message": message or "",
+                           "will_retry": bool(params.get("willRetry"))})
+        elif method == "thread/started":
+            thread = params.get("thread") if isinstance(params.get("thread"), dict) else {}
+            if thread.get("id"):
+                self._publish({"type": "thread.updated", "thread": thread_summary(thread)})
+        elif method in ("thread/archived", "thread/deleted"):
+            self._publish({"type": "thread.removed", "thread_id": params.get("threadId")})
+        elif method == "serverRequest/resolved":
+            # The server resolved a request without us (another client answered,
+            # or the turn was cancelled). Unblock the waiting handler with cancel.
+            approval_id = self._request_to_approval.get(params.get("requestId"))
+            if approval_id:
+                future = self._approval_futures.get(approval_id)
+                if future is not None and not future.done():
+                    future.set_result("cancel")
+
+    # -- approvals -------------------------------------------------------
+    def on_app_request(self, request_id, method: str, params: dict):
+        if method in ("item/commandExecution/requestApproval", "item/fileChange/requestApproval"):
+            return self._wait_for_approval(request_id, method, params)
+        raise RpcError(-32601, f"PocketDex does not support {method}")
+
+    async def _wait_for_approval(self, request_id, method: str, params: dict) -> dict:
+        self._approval_seq += 1
+        approval_id = f"ap{self._approval_seq}-{int(time.time() * 1000)}"
+        kind = "command" if method == "item/commandExecution/requestApproval" else "file_change"
+        record = {
+            "id": approval_id,
+            "kind": kind,
+            "thread_id": params.get("threadId") or "",
+            "turn_id": params.get("turnId") or "",
+            "item_id": params.get("itemId") or "",
+            "command": params.get("command") or "",
+            "cwd": params.get("cwd") or "",
+            "reason": params.get("reason") or "",
+            "grant_root": params.get("grantRoot") or "",
+            "created_at": time.time(),
+        }
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future = loop.create_future()
+        self._approvals[approval_id] = record
+        self._approval_futures[approval_id] = future
+        self._request_to_approval[request_id] = approval_id
+        self._publish({"type": "approval.requested", "approval": record})
+        decision = "cancel"
+        try:
+            decision = await asyncio.wait_for(future, timeout=self.config.approval_timeout)
+        except asyncio.TimeoutError:
+            decision = "cancel"
+        except asyncio.CancelledError:
+            self._approvals.pop(approval_id, None)
+            self._approval_futures.pop(approval_id, None)
+            raise
+        finally:
+            self._approvals.pop(approval_id, None)
+            self._approval_futures.pop(approval_id, None)
+            self._request_to_approval.pop(request_id, None)
+        if decision not in ("accept", "acceptForSession", "decline", "cancel"):
+            decision = "cancel"
+        self._publish({"type": "approval.resolved", "id": approval_id, "decision": decision,
+                       "thread_id": record["thread_id"]})
+        return {"decision": decision}
+
+    def list_approvals(self, thread_id: str | None = None) -> list[dict]:
+        return [
+            dict(record) for record in self._approvals.values()
+            if not thread_id or record.get("thread_id") == thread_id
+        ]
+
+    def resolve_approval(self, approval_id: str, decision: str) -> dict:
+        record = self._approvals.get(approval_id)
+        future = self._approval_futures.get(approval_id)
+        if record is None or future is None:
+            raise BridgeError("审批请求已过期或不存在", 404, "approval_not_found")
+        if decision not in ("accept", "acceptForSession", "decline", "cancel"):
+            raise BridgeError("无效的审批决定", 400, "invalid_decision")
+        if decision == "acceptForSession" and record.get("kind") != "command":
+            decision = "accept"
+        if not future.done():
+            future.set_result(decision)
+        return {"ok": True, "id": approval_id, "decision": decision}
+
+    # -- projects & directories -----------------------------------------
+    async def get_projects(self) -> dict:
+        rows = await self._catalog_raw()
+        registered: list[str] = []
+        for value in self.store.snapshot().get("projects", []):
+            resolved = optional_directory(value)
+            if resolved:
+                registered.append(resolved)
+        projects: dict[str, dict] = {}
+
+        def ensure(path: str) -> dict:
+            project = projects.get(path)
+            if project is None:
+                project = {
+                    "path": path,
+                    "name": Path(path).name or path,
+                    "thread_count": 0,
+                    "active_count": 0,
+                    "updated_at": 0,
+                    "last_title": "",
+                    "last_preview": "",
+                    "last_thread_id": "",
+                    "registered": path in registered,
+                }
+                projects[path] = project
+            return project
+
+        for path in registered:
+            ensure(path)
+        for row in rows:
+            cwd = optional_directory(row.get("cwd"))
+            if not cwd:
+                continue
+            project = ensure(cwd)
+            summary = thread_summary(row)
+            project["thread_count"] += 1
+            if summary["active"] or row.get("id") in self._active_turns:
+                project["active_count"] += 1
+            updated = row.get("recencyAt") or row.get("updatedAt") or 0
+            if updated >= (project["updated_at"] or 0):
+                project["updated_at"] = updated
+                project["last_title"] = summary["title"]
+                project["last_preview"] = summary["preview"]
+                project["last_thread_id"] = row.get("id") or ""
+        ordered = sorted(projects.values(), key=lambda item: (item["updated_at"] or 0, item["name"]), reverse=True)
+        return {"projects": ordered}
+
+    async def get_threads(self, cwd: str | None = None, limit: int = 200) -> dict:
+        rows = await self._catalog_raw()
+        target = str(safe_directory(cwd)) if cwd else None
+        items = []
+        for row in rows:
+            cwd_value = optional_directory(row.get("cwd"))
+            if cwd_value is None:
+                continue
+            if target is not None and cwd_value != target:
+                continue
+            summary = thread_summary(row)
+            if row.get("id") in self._active_turns and not summary["active"]:
+                summary["active"] = True
+                summary["status"] = "active"
+            items.append(summary)
+        items.sort(key=lambda item: (item.get("recency_at") or item.get("updated_at") or 0), reverse=True)
+        limit = max(1, min(int(limit), 500))
+        return {"threads": items[:limit], "total": len(items)}
+
+    def browse_dirs(self, raw_path: str | None = None) -> dict:
+        home = Path.home().resolve()
+        path = safe_directory(raw_path) if raw_path else home
+        children = []
+        try:
+            entries = sorted(path.iterdir(), key=lambda item: item.name.casefold())
+        except OSError:
+            raise BridgeError("无法读取该目录", 400, "invalid_path")
+        for child in entries:
+            if child.name.startswith("."):
+                continue
+            try:
+                resolved = child.resolve(strict=True)
+                if not resolved.is_dir():
+                    continue
+                resolved.relative_to(home)
+                if hasattr(os, "getuid") and resolved.stat().st_uid != os.getuid():
+                    continue
+            except (OSError, ValueError, RuntimeError):
+                continue
+            children.append({"name": child.name, "path": str(resolved)})
+        truncated = len(children) > 200
+        return {
+            "path": str(path),
+            "name": path.name or str(path),
+            "parent": str(path.parent) if path != home else None,
+            "is_home": path == home,
+            "dirs": children[:200],
+            "truncated": truncated,
+        }
+
+    def add_project(self, raw_path: str) -> dict:
+        resolved = str(safe_directory(raw_path))
+
+        def mutate(data):
+            projects = data.setdefault("projects", [])
+            if resolved not in projects:
+                projects.append(resolved)
+
+        self.store.mutate(mutate)
+        return {"path": resolved, "name": Path(resolved).name or resolved}
+
+    def remove_project(self, raw_path: str) -> dict:
+        value = str(raw_path or "").strip()
+
+        def mutate(data):
+            data["projects"] = [item for item in data.get("projects", []) if item != value]
+
+        self.store.mutate(mutate)
+        return {"ok": True}
+
+    # -- threads & turns -------------------------------------------------
+    async def get_thread(self, tid: str) -> dict:
+        thread = await self._get_thread_row(tid)
+        if optional_directory(thread.get("cwd")) is None:
+            raise BridgeError("该对话的工作目录不可用", 403, "invalid_cwd")
+        summary = thread_summary(thread)
+        active_turn_id = None
+        try:
+            page = await self._turns_page(tid, limit=5, view="summary")
+            for turn in page.get("data") or []:
+                if turn.get("status") == "inProgress":
+                    active_turn_id = turn.get("id")
+                    break
+            if active_turn_id is None:
+                self._active_turns.pop(tid, None)
+        except BridgeError:
+            active_turn_id = self._active_turns.get(tid)
+        if active_turn_id:
+            self._active_turns[tid] = active_turn_id
+            summary["active"] = True
+            summary["status"] = "active"
+        return {"thread": summary, "active_turn_id": active_turn_id}
+
+    async def get_turns(self, tid: str, limit: int = 8, cursor: str | None = None) -> dict:
+        validate_thread_id(tid)
+        page = await self._turns_page(tid, limit=limit, cursor=cursor, view="full")
+        raw_turns = [turn for turn in (page.get("data") or []) if isinstance(turn, dict)]
+        turns = [normalize_turn(turn, self.assets) for turn in raw_turns]
+        turns.reverse()
+        active_turn_id = None
+        for turn in raw_turns:
+            if turn.get("status") == "inProgress":
+                active_turn_id = turn.get("id")
+                self._active_turns[tid] = active_turn_id
+                break
+        return {
+            "turns": turns,
+            "next_cursor": page.get("nextCursor"),
+            "backwards_cursor": page.get("backwardsCursor"),
+            "active_turn_id": active_turn_id,
+        }
+
+    async def send_message(self, tid: str | None, text: str, images: list | None = None,
+                           cwd: str | None = None) -> dict:
+        text = text if isinstance(text, str) else ""
+        if len(text) > MAX_TEXT_LENGTH:
+            raise BridgeError(f"消息过长（最多 {MAX_TEXT_LENGTH} 字）", 413, "too_long")
+        images = images or []
+        if not isinstance(images, list) or len(images) > MAX_IMAGES_PER_MESSAGE:
+            raise BridgeError(f"最多附带 {MAX_IMAGES_PER_MESSAGE} 张图片", 400, "too_many_images")
+        input_items: list[dict] = []
+        if text.strip():
+            input_items.append({"type": "text", "text": text})
+        for asset_id in images:
+            path = self.assets.asset_path(str(asset_id))
+            if path is None:
+                raise BridgeError("图片不存在或已失效，请重新上传", 400, "invalid_image")
+            input_items.append({"type": "localImage", "path": str(path)})
+        if not input_items:
+            raise BridgeError("消息不能为空", 400, "empty_message")
+
+        if tid in (None, "", "new"):
+            if not cwd:
+                raise BridgeError("新建对话需要指定项目目录", 400, "missing_cwd")
+            project_dir = str(safe_directory(cwd))
+            async with self._lock_for("new:" + project_dir):
+                started = await self._call("thread/start", {"cwd": project_dir}, timeout=30)
+                thread = (started or {}).get("thread") if isinstance(started, dict) else None
+                new_tid = thread.get("id") if isinstance(thread, dict) else None
+                if not isinstance(new_tid, str) or not THREAD_ID_RE.match(new_tid):
+                    raise BridgeError("app-server 返回了无效的对话编号", 502, "invalid_thread")
+                turn = await self._call("turn/start", {"threadId": new_tid, "input": input_items}, timeout=30)
+                turn_id = ((turn or {}).get("turn") or {}).get("id") if isinstance(turn, dict) else None
+                if turn_id:
+                    self._active_turns[new_tid] = turn_id
+                title = self._derive_title(text)
+                if title:
+                    asyncio.create_task(self._auto_name(new_tid, title))
+                self._publish({"type": "thread.updated", "thread": {
+                    "id": new_tid, "title": title or "新对话", "preview": " ".join(text.split())[:160],
+                    "cwd": project_dir, "project": Path(project_dir).name, "status": "active",
+                    "active_flags": [], "active": True, "created_at": time.time(),
+                    "updated_at": time.time(), "recency_at": time.time(), "model": None,
+                    "source": None, "ephemeral": False,
+                }})
+                return {"action": "started", "thread_id": new_tid, "turn_id": turn_id, "title": title}
+
+        tid = validate_thread_id(tid)
+        async with self._lock_for(tid):
+            thread = await self._get_thread_row(tid)
+            if optional_directory(thread.get("cwd")) is None:
+                raise BridgeError("该对话的工作目录不可用", 403, "invalid_cwd")
+            active_turn_id = None
+            try:
+                page = await self._turns_page(tid, limit=5, view="summary")
+                for turn in page.get("data") or []:
+                    if turn.get("status") == "inProgress":
+                        active_turn_id = turn.get("id")
+                        break
+            except BridgeError:
+                pass
+            status = thread.get("status") if isinstance(thread.get("status"), dict) else {}
+            status_kind = status.get("type") or ""
+            if active_turn_id:
+                try:
+                    await self._call("turn/steer", {
+                        "threadId": tid,
+                        "expectedTurnId": active_turn_id,
+                        "input": input_items,
+                    }, timeout=30)
+                except BridgeError as error:
+                    if error.code == "app_server_rejected":
+                        raise BridgeError("补充要求未被接受（任务可能刚刚结束），请重试", 409, "steer_failed")
+                    raise
+                self._active_turns[tid] = active_turn_id
+                return {"action": "steered", "thread_id": tid, "turn_id": active_turn_id}
+            if status_kind == "active":
+                raise BridgeError("任务运行中但暂时无法确认当前轮次，请稍后重试", 409, "active_unknown")
+            if status_kind == "notLoaded":
+                await self._call("thread/resume", {"threadId": tid, "excludeTurns": True}, timeout=30)
+            turn = await self._call("turn/start", {"threadId": tid, "input": input_items}, timeout=30)
+            turn_id = ((turn or {}).get("turn") or {}).get("id") if isinstance(turn, dict) else None
+            if turn_id:
+                self._active_turns[tid] = turn_id
+            return {"action": "started", "thread_id": tid, "turn_id": turn_id}
+
+    async def interrupt(self, tid: str) -> dict:
+        tid = validate_thread_id(tid)
+        async with self._lock_for(tid):
+            active_id = None
+            try:
+                page = await self._turns_page(tid, limit=5, view="summary")
+                for turn in page.get("data") or []:
+                    if turn.get("status") == "inProgress":
+                        active_id = turn.get("id")
+                        break
+            except BridgeError:
+                pass
+            if not active_id:
+                active_id = self._active_turns.get(tid)
+            if not active_id:
+                return {"interrupted": False}
+            await self._call("turn/interrupt", {"threadId": tid, "turnId": active_id}, timeout=20)
+            return {"interrupted": True, "turn_id": active_id}
+
+    async def rename(self, tid: str, name: str) -> dict:
+        tid = validate_thread_id(tid)
+        value = " ".join(str(name or "").split())[:120]
+        if not value:
+            raise BridgeError("名称不能为空", 400, "empty_name")
+        await self._call("thread/name/set", {"threadId": tid, "name": value}, timeout=20)
+        self._publish({"type": "thread.name", "thread_id": tid, "name": value})
+        return {"ok": True, "name": value}
+
+    @staticmethod
+    def _derive_title(text: str) -> str:
+        value = " ".join((text or "").split())
+        return value[:28]
+
+    async def _auto_name(self, tid: str, title: str) -> None:
+        try:
+            await self.client.call("thread/name/set", {"threadId": tid, "name": title}, timeout=15)
+            self._publish({"type": "thread.name", "thread_id": tid, "name": title})
+        except Exception:  # noqa: BLE001 - naming failure never blocks the turn
+            pass
+
+    # -- completion notifications & background monitor -------------------
+    async def _notify_terminal(self, tid: str | None, turn_raw: dict) -> None:
+        if not tid or not isinstance(turn_raw, dict):
+            return
+        turn_id = turn_raw.get("id") or ""
+        status = turn_raw.get("status")
+        if not turn_id or status not in TERMINAL:
+            return
+        key = f"{tid}:{turn_id}"
+        if key in self._notified_memory:
+            return
+        try:
+            fresh = await asyncio.to_thread(self.store.remember_notified, key)
+        except Exception:  # noqa: BLE001
+            fresh = True
+        self._notified_memory.add(key)
+        if not fresh:
+            return
+        name = ""
+        cwd = ""
+        try:
+            thread = await self._get_thread_row(tid)
+            summary = thread_summary(thread)
+            name = summary["title"]
+            cwd = summary["cwd"]
+        except Exception:  # noqa: BLE001
+            pass
+        project = Path(cwd).name if cwd else ""
+        prefix = {"failed": "⚠️ ", "interrupted": "⏸️ "}.get(status, "")
+        breadcrumb = " › ".join(part for part in (project, name or "新对话") if part)
+        title = f"{prefix}{breadcrumb}" if breadcrumb else f"{prefix}PocketDex"
+        answer = turn_final_text(turn_raw)
+        if not answer:
+            answer = turn_error_text(turn_raw) or ("任务已中断" if status == "interrupted" else "（无文本输出）")
+        body = strip_markdown(answer, self.config.notify_excerpt)
+        base = self.config.public_url.rstrip("/") if self.config.public_url else ""
+        link = f"{base}/#/chat?id={tid}"
+        event = {
+            "type": "notify",
+            "thread_id": tid,
+            "turn_id": turn_id,
+            "status": status,
+            "title": title,
+            "project": project,
+            "thread_title": name or "新对话",
+            "body": body,
+            "url": link,
+        }
+        self._publish(event)
+        tags = ["white_check_mark"] if status == "completed" else (["warning"] if status == "failed" else ["pause_button"])
+        try:
+            await self.notifier.send(title, body, url=link if base else f"/#/chat?id={tid}", tags=tags)
+        except Exception:  # noqa: BLE001
+            log.exception("notification send failed")
+
+    async def _monitor_loop(self) -> None:
+        while not self._closed:
+            try:
+                if self.client.connected:
+                    if not self._monitor_baseline_done:
+                        await self._baseline_terminal_turns()
+                        self._monitor_baseline_done = True
+                    else:
+                        await self._poll_once()
+                else:
+                    self._monitor_baseline_done = False
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:  # noqa: BLE001
+                log.debug("monitor iteration failed: %s", error)
+            try:
+                await asyncio.sleep(self.config.poll_interval)
+            except asyncio.CancelledError:
+                raise
+
+    async def _baseline_terminal_turns(self) -> None:
+        try:
+            rows = await self._catalog_raw()
+        except BridgeError:
+            return
+        keys: list[str] = []
+        for row in rows:
+            tid = row.get("id")
+            if not tid:
+                continue
+            try:
+                page = await self._turns_page(tid, limit=1, view="summary")
+            except BridgeError:
+                continue
+            latest = (page.get("data") or [None])[0]
+            if not latest:
+                continue
+            if latest.get("status") == "inProgress":
+                self._active_turns[tid] = latest.get("id")
+                continue
+            if latest.get("status") in TERMINAL:
+                stamp = latest.get("completedAt") or latest.get("startedAt") or 0
+                if stamp and stamp > 1e11:  # app-server reports turn timestamps in ms
+                    stamp = stamp / 1000.0
+                if not stamp or stamp <= self._started_at:
+                    key = f"{tid}:{latest.get('id')}"
+                    keys.append(key)
+                    self._notified_memory.add(key)
+            self._poll_cache[tid] = row.get("updatedAt") or 0
+
+        if keys:
+            def mutate(data):
+                notified = data.setdefault("notified", [])
+                known = set(notified)
+                for key in keys:
+                    if key not in known:
+                        notified.append(key)
+                        known.add(key)
+
+            try:
+                await asyncio.to_thread(self.store.mutate, mutate)
+            except Exception:  # noqa: BLE001
+                pass
+
+    async def _poll_once(self) -> None:
+        try:
+            rows = await self._catalog_raw()
+        except BridgeError:
+            return
+        for row in rows:
+            tid = row.get("id")
+            if not tid:
+                continue
+            updated = row.get("updatedAt") or 0
+            if self._poll_cache.get(tid) == updated:
+                continue
+            self._poll_cache[tid] = updated
+            if optional_directory(row.get("cwd")) is None:
+                continue
+            self._publish({"type": "thread.updated", "thread": thread_summary(row)})
+            try:
+                page = await self._turns_page(tid, limit=1, view="summary")
+            except BridgeError:
+                continue
+            latest = (page.get("data") or [None])[0]
+            if not latest:
+                continue
+            status = latest.get("status")
+            if status == "inProgress":
+                self._active_turns[tid] = latest.get("id")
+                continue
+            self._active_turns.pop(tid, None)
+            if status not in TERMINAL:
+                continue
+            key = f"{tid}:{latest.get('id')}"
+            if key in self._notified_memory:
+                continue
+            if await asyncio.to_thread(self.store.is_notified, key):
+                self._notified_memory.add(key)
+                continue
+            try:
+                full_page = await self._turns_page(tid, limit=1, view="full")
+                full_turn = (full_page.get("data") or [latest])[0]
+            except BridgeError:
+                full_turn = latest
+            self._publish({"type": "turn.completed", "thread_id": tid,
+                           "turn": normalize_turn(full_turn, self.assets)})
+            await self._notify_terminal(tid, full_turn)
+
+    # -- status ----------------------------------------------------------
+    def status(self) -> dict:
+        return {
+            "version": VERSION,
+            "app_server": {
+                "connected": bool(self.client.connected),
+                "last_error": (self.client.last_error or "")[:240],
+            },
+            "active_turns": len(self._active_turns),
+            "subscribers": self.bus.subscriber_count(),
+        }

@@ -1,0 +1,15 @@
+[Unit]
+Description=PocketDex - self-hosted Codex mobile web app
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=__REPO_DIR__
+ExecStart=__PYTHON__ -m pocketdex serve --config %h/.config/pocketdex/config.toml
+Restart=on-failure
+RestartSec=3
+Environment=PYTHONUNBUFFERED=1
+# 状态目录与配置目录都在用户 HOME 下，单用户实例不需要额外权限。
+
+[Install]
+WantedBy=default.target
