@@ -2,6 +2,7 @@
 # PocketDex 安装脚本：准备配置、安装 systemd 用户服务并启动。
 # 用法：
 #   ./scripts/install.sh            # 安装并立即启动（enable --now）
+#   ./scripts/install.sh --lan      # 同上，并把 host 设为 0.0.0.0（同一局域网/内网的手机可直连）
 #   ./scripts/install.sh --no-start # 只写配置文件与 unit，不启动
 #   ./scripts/install.sh --uninstall
 set -euo pipefail
@@ -15,10 +16,12 @@ STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/pocketdex"
 SERVICE_NAME="pocketdex.service"
 PYTHON_BIN="${POCKETDEX_PYTHON:-$(command -v python3)}"
 NO_START=0
+LAN=0
 
 for arg in "$@"; do
   case "$arg" in
     --no-start) NO_START=1 ;;
+    --lan) LAN=1 ;;
     --uninstall)
       systemctl --user disable --now "$SERVICE_NAME" 2>/dev/null || true
       rm -f "$UNIT_FILE"
@@ -26,7 +29,7 @@ for arg in "$@"; do
       echo "已移除 systemd 用户服务 $SERVICE_NAME（配置 $CONFIG_FILE 与状态 $STATE_DIR 保留）"
       exit 0
       ;;
-    -h|--help) sed -n '2,6p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,7p' "$0"; exit 0 ;;
     *) echo "未知参数: $arg" >&2; exit 2 ;;
   esac
 done
@@ -93,6 +96,15 @@ else
   echo "[2/4] 保留已有配置 $CONFIG_FILE"
 fi
 
+if [[ "$LAN" == "1" ]]; then
+  if grep -qE '^[[:space:]]*host[[:space:]]*=' "$CONFIG_FILE"; then
+    sed -i -E 's|^[[:space:]]*host[[:space:]]*=.*|host = "0.0.0.0"|' "$CONFIG_FILE"
+  else
+    printf '\nhost = "0.0.0.0"\n' >> "$CONFIG_FILE"
+  fi
+  echo "  --lan      : 已将 host 设为 0.0.0.0（同一局域网/内网的手机可直连；公网使用请加 HTTPS 反向代理）"
+fi
+
 echo "[3/4] 安装 systemd 用户服务 $UNIT_FILE"
 mkdir -p "$UNIT_DIR"
 sed -e "s|__REPO_DIR__|$REPO_DIR|g" -e "s|__PYTHON__|$PYTHON_BIN|g" "$REPO_DIR/contrib/pocketdex.service" > "$UNIT_FILE"
@@ -117,8 +129,9 @@ echo "[4/4] 自检"
 if "$PYTHON_BIN" -c "import urllib.request, json; d=json.load(urllib.request.urlopen('http://127.0.0.1:8790/api/health', timeout=5)); print('  health:', d)"; then
   echo
   echo "安装完成。下一步："
-  echo "  1) 生成一次性配对码： cd \"$REPO_DIR\" && $PYTHON_BIN -m pocketdex pair"
-  echo "  2) 在手机浏览器打开 PWA 地址并输入配对码（远程访问推荐 Tailscale 或 SSH 隧道）"
+  echo "  1) 生成配对码（同时打印手机访问地址与一键配对链接）： cd \"$REPO_DIR\" && $PYTHON_BIN -m pocketdex pair"
+  echo "  2) 手机安装 PocketDex Android 应用（或浏览器打开访问地址），填入地址与配对码；应用里点「粘贴」可识别一键配对链接"
+  echo "  3) 手机连不上时：确认 config.toml 的 host 为 \"0.0.0.0\"（./scripts/install.sh --lan），或通过 Tailscale / HTTPS 反向代理访问"
   echo "  查看日志： journalctl --user -u $SERVICE_NAME -f"
 else
   echo "服务未在 127.0.0.1:8790 响应，请查看： journalctl --user -u $SERVICE_NAME -n 50" >&2

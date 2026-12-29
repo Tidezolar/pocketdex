@@ -54,7 +54,7 @@ class Store:
         self.path = self.dir / "state.json"
         self.lock_path = self.dir / "state.lock"
         self._data: dict | None = None
-        self._mtime: int | None = None
+        self._stamp: tuple[int, int, int] | None = None
 
     # -- locking ---------------------------------------------------------
     def _acquire(self):
@@ -127,20 +127,24 @@ class Store:
             except OSError:
                 pass
 
-    def _disk_mtime(self) -> int | None:
+    def _disk_stamp(self) -> tuple[int, int, int] | None:
+        # Atomic writes replace the file, so the inode changes on every write.
+        # Including inode and size keeps reloads correct even when two writes
+        # land in the same mtime tick (coarse filesystem timestamps).
         try:
-            return self.path.stat().st_mtime_ns
+            stat = self.path.stat()
         except OSError:
             return None
+        return (stat.st_ino, stat.st_size, stat.st_mtime_ns)
 
     def _reload(self, force: bool = False) -> None:
-        mtime = self._disk_mtime()
-        if force or self._data is None or mtime != self._mtime:
+        stamp = self._disk_stamp()
+        if force or self._data is None or stamp != self._stamp:
             self._data = self._read_disk()
-            self._mtime = mtime
+            self._stamp = stamp
             if not self.path.exists():
                 self._write_disk(self._data)
-                self._mtime = self._disk_mtime()
+                self._stamp = self._disk_stamp()
 
     # -- public ----------------------------------------------------------
     def snapshot(self) -> dict:
@@ -158,7 +162,7 @@ class Store:
                 data["notified"] = data["notified"][-MAX_NOTIFIED:]
             self._write_disk(data)
             self._data = data
-            self._mtime = self._disk_mtime()
+            self._stamp = self._disk_stamp()
             return result
         finally:
             self._release(handle)

@@ -6,11 +6,11 @@
     <string name="setup_tagline">个人自托管的 Codex 移动端应用</string>
     <string name="setup_server_label">服务器地址</string>
     <string name="setup_url_hint">http://192.168.1.10:8790</string>
-    <string name="setup_url_hint2">默认监听 127.0.0.1:8790。手机请通过 Tailscale、VPN、HTTPS 反向代理或 SSH 隧道访问服务器。</string>
+    <string name="setup_url_hint2">同一 Wi-Fi 填内网地址（如 http://192.168.1.10:8790），有公网/域名直接填地址；也可复制服务器打印的配对链接后点「粘贴」。</string>
     <string name="setup_paste">粘贴</string>
     <string name="setup_code_label">配对码（可选）</string>
     <string name="setup_code_hint">8 位配对码，可稍后在应用内输入</string>
-    <string name="setup_code_hint2">在服务器上运行 python3 -m pocketdex pair 生成一次性配对码（10 分钟内有效）。</string>
+    <string name="setup_code_hint2">在服务器上运行 python3 -m pocketdex pair 生成配对码；把打印的一键配对链接复制到剪贴板，点「粘贴」会自动填好地址与配对码并连接。</string>
     <string name="setup_connect">连接服务器</string>
     <string name="setup_connecting">正在连接…</string>
     <string name="setup_footer">使用你自己的服务器与 Codex 账号\n数据不离开你的服务器</string>

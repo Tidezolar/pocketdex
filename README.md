@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-v0.2.0-2b2b2b">
+  <img alt="version" src="https://img.shields.io/badge/version-v0.3.0-2b2b2b">
   <img alt="python" src="https://img.shields.io/badge/python-3.11%2B-3776ab">
   <img alt="android" src="https://img.shields.io/badge/android-8.0%2B-3ddc84">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-green">
@@ -79,34 +79,36 @@ python3 -m pip install --user aiohttp cryptography
 python3 -m pocketdex serve
 # 前台确认可用后 Ctrl-C，改用常驻服务：
 ./scripts/install.sh            # 生成配置、安装并启动 systemd 用户服务 pocketdex.service
-python3 -m pocketdex doctor     # 自检：app-server 连接、状态目录、静态资源
+# 想让同一 Wi-Fi / 内网的手机直连：./scripts/install.sh --lan（把 host 设为 0.0.0.0）
+python3 -m pocketdex doctor     # 自检：app-server 连接、状态目录、静态资源、手机访问地址
 
-# 3. 生成一次性配对码（10 分钟内有效）
+# 3. 生成一次性配对码（10 分钟内有效），同时打印手机访问地址与一键配对链接
 python3 -m pocketdex pair
 ```
 
-然后在浏览器打开 PocketDex（见下文「从手机访问」），输入**配对码**并为设备起个名字即可开始使用。
+然后在浏览器或 Android 应用里打开 PocketDex（见下文「从手机访问」与「Android 应用」），输入**配对码**（或直接粘贴一键配对链接）即可开始使用。
 
 ### 从手机访问
 
-服务默认只监听 `127.0.0.1:8790`，不直接暴露到公网。按你的网络条件任选一种方式访问：
+每个人部署自己的服务器，手机直接连自己的服务器即可，不需要额外的中转服务。服务默认只监听 `127.0.0.1:8790`，按你的网络条件任选一种方式让手机能访问到它：
 
 | 方式 | 做法 |
 | --- | --- |
+| **同一 Wi-Fi / 内网直连** | `./scripts/install.sh --lan`（或 `config.toml` 里把 `host` 改为 `"0.0.0.0"`）后重启服务；手机与服务器在同一网络时访问 `http://<服务器内网 IP>:8790`。`pocketdex pair` 会自动检测并打印这个地址。 |
+| **公网 IP / 域名** | 服务器有公网 IP 或已解析域名时，把 `host` 设为 `"0.0.0.0"` 并在 `config.toml` 设置 `public_url = "https://dex.example.com"`；公网务必用 HTTPS 反向代理。 |
 | **Tailscale（推荐）** | 服务器和手机加入同一个 tailnet，`config.toml` 里把 `host` 改为 `"0.0.0.0"` 或用 `tailscale serve` 代理本机端口；手机访问 `http://<服务器 tailscale IP>:8790` 或分配的 HTTPS 域名。 |
-| **WireGuard / 内网** | 通过 VPN 回到内网后访问服务器 IP 的 8790 端口。 |
 | **nginx + HTTPS** | 用 nginx 反向代理到 `127.0.0.1:8790`，并开启 HTTPS（Web Push 需要）。转发 `/` 与 `/api/ws`（WebSocket）即可，不需要额外配置 CSRF。 |
 | **SSH 隧道（临时）** | `ssh -N -L 8790:127.0.0.1:8790 <server>`，随后在电脑浏览器打开 `http://127.0.0.1:8790`。 |
 
-> 手机访问推荐 Tailscale 或 SSH 隧道；公网暴露时务必套上 HTTPS。Web Push 在 iOS 上要求站点为 HTTPS 且把应用**添加到主屏幕**后才会收到推送。
+> 手机访问推荐 Tailscale、内网直连或 HTTPS 域名；公网暴露时务必套上 HTTPS。Web Push 在 iOS 上要求站点为 HTTPS 且把应用**添加到主屏幕**后才会收到推送。
 
 ## Android 应用
 
 除了把 PWA 添加到主屏幕，也可以安装原生 Android 应用 **PocketDex for Android**（包名 `xyz.tidez.pocketdex`，Android 8.0+）。应用只做两件事：提供原生配置页（服务器地址 + 配对码），并用 WebView 承载服务器下发的界面；对话界面与 PWA 同源，服务器升级后应用内界面自动同步，无需重新安装 APK。
 
-1. 在 [Releases](https://github.com/Tidezolar/pocketdex/releases) 下载 APK（`PocketDex-0.2.0.apk`）并安装；首次安装需允许「安装未知来源应用」。
-2. 在服务器上生成一次性配对码：`python3 -m pocketdex pair`（10 分钟内有效）。
-3. 打开 **PocketDex**，填写**服务器地址**（如 `http://100.x.y.z:8790`、`https://dex.example.com`，可省略 `http://`），**配对码**可填可不填（留空则进入应用后在配对页输入），点「连接服务器」；右上角「粘贴」可从剪贴板填入地址。
+1. 在 [Releases](https://github.com/Tidezolar/pocketdex/releases) 下载 APK（`PocketDex-0.3.0.apk`）并安装；首次安装需允许「安装未知来源应用」。
+2. 在服务器上运行 `python3 -m pocketdex pair`：生成一次性配对码（10 分钟内有效），并同时打印**手机访问地址**、**一键配对链接**（`pocketdex://pair?url=…&code=…`）和网页配对链接（`http://<地址>/#/pair?code=…`）。如果只提示「仅监听 127.0.0.1」，用 `./scripts/install.sh --lan` 让手机可直连（或改用 `--url` 指定公网/Tailscale 地址）。
+3. 把「一键配对链接」复制到手机剪贴板，打开 **PocketDex** 点右上角「粘贴」：应用会自动识别链接、填好服务器地址与配对码并直接连接。也可以手动填写：**服务器地址**（如 `http://192.168.1.10:8790`、`https://dex.example.com`，可省略 `http://`），**配对码**可填可不填（留空则进入应用后在配对页输入），点「连接服务器」。
 4. 应用请求 `GET /api/health` 确认服务器可达后进入应用：已填配对码时自动预填到应用内配对页，默认设备名「Android 手机」（可修改），点「配对并连接」进入首页。之后再次打开应用会直接进入主界面；需要换服务器时，在「设置 → Android 应用 → 更换服务器」回到原生配置页（已预填当前地址）。
 
 > - 应用只申请 `INTERNET` 与 `ACCESS_NETWORK_STATE` 权限，允许明文 `http://`（适合 Tailscale / 局域网 / SSH 隧道）；公网访问请用 HTTPS。
@@ -151,10 +153,10 @@ monitor_enabled = true      # 关闭后不再后台轮询线程完成状态，�
 
 | 命令 | 说明 |
 | --- | --- |
-| `python3 -m pocketdex serve` | 启动 HTTP/WebSocket 服务并托管内置 PWA；`--host`、`--port`、`--socket`、`--public-url`、`--poll-interval`、`--quiet` 可临时覆盖配置。 |
-| `python3 -m pocketdex pair` | 生成一次性配对码（默认 600 秒，`--ttl` 可调，最大 1800）；带 `--url https://你的地址` 会同时打印配对链接。 |
+| `python3 -m pocketdex serve` | 启动 HTTP/WebSocket 服务并托管内置 PWA；`--host`、`--port`、`--socket`、`--public-url`、`--poll-interval`、`--quiet` 可临时覆盖配置；启动横幅会打印手机访问地址。 |
+| `python3 -m pocketdex pair` | 生成一次性配对码（默认 600 秒，`--ttl` 可调，最大 1800），并自动推断手机可达地址，打印**手机访问地址**、**一键配对链接** `pocketdex://pair?url=…&code=…` 与**网页配对链接** `http://…/#/pair?code=…`；`--url https://你的地址` 可指定对外地址。 |
 | `python3 -m pocketdex devices` | 列出已配对设备；`--revoke <DEVICE_ID>` 撤销某台设备。 |
-| `python3 -m pocketdex doctor` | 输出 JSON 自检报告：app-server 是否连通、状态目录设备/项目数、PWA 静态目录是否存在。 |
+| `python3 -m pocketdex doctor` | 输出 JSON 自检报告：app-server 是否连通、状态目录设备/项目数、PWA 静态目录是否存在，以及监听地址与建议的手机访问地址（`access`）。 |
 | `python3 -m pocketdex --version` | 打印版本号。 |
 
 ## 通知
@@ -226,6 +228,7 @@ tools/                图标生成脚本（PWA 与 Android）
 
 | 版本 | 更新内容 |
 | --- | --- |
+| v0.3.0 | 让每个人各自部署的服务器直连更简单：`pocketdex pair` 自动推断手机可达地址并打印手机访问地址、一键配对链接（`pocketdex://pair?…`）与网页配对链接；`serve` 启动横幅与 `doctor` 增加手机访问地址；`install.sh --lan` 一键把监听地址设为 `0.0.0.0` 供同一 Wi-Fi/内网直连；Android 应用配置页「粘贴」支持识别上述配对链接并自动填好地址与配对码后直接连接。 |
 | v0.2.0 | 新增 Android 应用 PocketDex for Android：原生配置页（服务器地址 + 配对码，先验证服务器可达再跳转）、WebView 承载服务器下发的 PWA、设置页「Android 应用」区段与「更换服务器」、`pocketdex://pair` / `pocketdex://setup` 深链、文件选择器与返回键适配、应用内引导使用 ntfy 推送；自适应启动图标与启动图；纯 Android Framework 实现，无第三方依赖。 |
 | v0.1.0 | 初始发布：单用户配对与设备管理；项目与对话列表；对话流式输出、历史分页、中断与补充要求；Markdown / GFM 表格 / 代码块 / 图片渲染；图片上传与本地图片签名 URL；命令审批；Web Push 与 ntfy 通知；明暗主题；PWA 离线外壳与断线重连；systemd 用户服务安装脚本与端到端冒烟脚本。 |
 

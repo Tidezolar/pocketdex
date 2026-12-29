@@ -7,6 +7,7 @@ import json
 import logging
 import sys
 import time
+from urllib.parse import quote
 
 from . import APP_NAME, VERSION
 from .app_server import AppServerClient, AppServerDisconnected, AppServerError
@@ -18,6 +19,55 @@ from .events import EventBus
 from .notifications import Notifier
 from .store import Store
 from .web import create_app
+
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def primary_ipv4() -> str:
+    """Best-effort primary IPv4 address of this host (no packet is sent)."""
+    import socket
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect(("192.0.2.1", 9))  # TEST-NET-1, only selects the outgoing interface
+        ip = sock.getsockname()[0]
+    except OSError:
+        return ""
+    finally:
+        sock.close()
+    return "" if not ip or ip.startswith("127.") else ip
+
+
+def suggest_base_urls(config: Config) -> list[str]:
+    """URLs a phone on the same network can use to reach this server directly."""
+    urls: list[str] = []
+    if config.public_url:
+        urls.append(config.public_url.rstrip("/"))
+    host = (config.host or "").strip()
+    if host in ("0.0.0.0", "::", ""):
+        ip = primary_ipv4()
+        if ip:
+            urls.append(f"http://{ip}:{config.port}")
+    elif host not in LOOPBACK_HOSTS:
+        literal = f"[{host}]" if ":" in host and not host.startswith("[") else host
+        urls.append(f"http://{literal}:{config.port}")
+    unique: list[str] = []
+    for url in urls:
+        if url not in unique:
+            unique.append(url)
+    return unique
+
+
+def pair_link(base: str, code: str) -> str:
+    """One-tap deep link understood by PocketDex for Android (pocketdex://pair?...)."""
+    return f"pocketdex://pair?url={quote(base.rstrip('/'), safe='')}&code={code}"
+
+
+def print_pair_targets(base: str, code: str) -> None:
+    print(f"手机访问地址: {base}")
+    print(f"一键配对链接: {pair_link(base, code)}")
+    print(f"网页配对链接: {base.rstrip('/')}/#/pair?code={code}")
+    print("提示: Android 应用点「粘贴」可识别一键配对链接；手机浏览器可直接打开网页配对链接。")
 
 
 def build_runtime(config: Config):
@@ -69,6 +119,9 @@ def cmd_serve(args) -> int:
         f"  app-server: {config.socket}\n"
         f"  devices   : {len(devices)} paired"
     )
+    phone_urls = suggest_base_urls(config)
+    if phone_urls:
+        banner += "\n  phone url : " + ", ".join(phone_urls)
     print(banner, flush=True)
     if not devices:
         print("  尚未配对设备：运行 `python -m pocketdex pair` 生成配对码。", flush=True)
@@ -83,14 +136,28 @@ def cmd_pair(args) -> int:
     snapshot = store.snapshot()
     code = result["code"]
     base = (args.url or config.public_url or "").rstrip("/")
+    ttl = int(result["ttl"])
+    if ttl >= 60 and ttl % 60 == 0:
+        ttl_text = f"{ttl // 60} 分钟"
+    elif ttl >= 60:
+        ttl_text = f"{ttl // 60} 分 {ttl % 60} 秒"
+    else:
+        ttl_text = f"{ttl} 秒"
     print(f"配对码: {code}")
-    print(f"有效期: {int(result['ttl'] // 60)} 分钟，一次性使用")
+    print(f"有效期: {ttl_text}，一次性使用")
     print(f"服务器: {snapshot.get('server_name') or ''}")
     if base:
-        print(f"配对链接: {base}/#/pair?code={code}")
-    else:
-        print("提示: 在服务器地址基础上打开 PWA，进入配对页输入配对码；"
-              "或用 --url https://你的地址 生成配对链接。")
+        print_pair_targets(base, code)
+        return 0
+    candidates = suggest_base_urls(config)
+    if candidates:
+        print_pair_targets(candidates[0], code)
+        for extra in candidates[1:]:
+            print(f"其他可用地址: {extra}")
+        return 0
+    print("提示: 服务当前仅监听 127.0.0.1，手机无法直接连接。")
+    print("      让手机直连：在 config.toml 设置 host = \"0.0.0.0\"（或运行 ./scripts/install.sh --lan）后重启服务；")
+    print("      也可以用 --url http://<服务器IP或域名>:8790 生成配对链接。")
     return 0
 
 
@@ -143,6 +210,7 @@ def cmd_doctor(args) -> int:
     except Exception as error:  # noqa: BLE001
         report["state"] = {"ok": False, "error": f"{type(error).__name__}: {error}"}
     report["web"] = {"ok": (config.web / "index.html").exists(), "dir": str(config.web)}
+    report["access"] = {"listen": f"{config.host}:{config.port}", "urls": suggest_base_urls(config)}
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0 if report.get("app_server", {}).get("connected") else 1
 

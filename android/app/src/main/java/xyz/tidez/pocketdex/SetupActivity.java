@@ -116,11 +116,57 @@ public class SetupActivity extends Activity {
         ClipData clip = cm.getPrimaryClip();
         if (clip == null || clip.getItemCount() == 0) return;
         CharSequence text = clip.getItemAt(0).coerceToText(this);
-        if (text != null && text.toString().trim().length() > 0) {
-            String value = text.toString().trim();
-            urlInput.setText(value);
-            urlInput.setSelection(urlInput.getText().length());
+        if (text == null) return;
+        String value = text.toString().trim();
+        if (value.isEmpty()) return;
+        if (applyPairLink(value)) {
+            showStatus("已识别配对链接，正在连接…", false);
+            attemptConnect();
+            return;
         }
+        urlInput.setText(value);
+        urlInput.setSelection(urlInput.getText().length());
+    }
+
+    /**
+     * Recognizes pairing links printed by `pocketdex pair`:
+     *   pocketdex://pair?url=http%3A%2F%2Fhost%3A8790&code=ABCD1234
+     *   http://host:8790/#/pair?code=ABCD1234
+     * and fills the server address and pairing code fields.
+     */
+    private boolean applyPairLink(String text) {
+        Uri uri;
+        try {
+            uri = Uri.parse(text);
+        } catch (Exception e) {
+            return false;
+        }
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+        if (scheme.equals("pocketdex") && "pair".equalsIgnoreCase(uri.getHost())) {
+            String url = uri.getQueryParameter("url");
+            String code = uri.getQueryParameter("code");
+            if (url != null && !url.trim().isEmpty()) urlInput.setText(url.trim());
+            if (code != null && !code.trim().isEmpty()) codeInput.setText(code.trim().toUpperCase(Locale.ROOT));
+            return url != null && !url.trim().isEmpty();
+        }
+        if (scheme.equals("http") || scheme.equals("https")) {
+            String code = uri.getQueryParameter("code");
+            if ((code == null || code.trim().isEmpty()) && uri.getFragment() != null) {
+                String fragment = uri.getFragment();
+                int index = fragment.indexOf("code=");
+                if (index >= 0) {
+                    code = fragment.substring(index + 5);
+                    int amp = code.indexOf('&');
+                    if (amp >= 0) code = code.substring(0, amp);
+                }
+            }
+            if (code == null || code.trim().isEmpty()) return false;
+            String base = uri.getScheme() + "://" + uri.getEncodedAuthority();
+            urlInput.setText(base);
+            codeInput.setText(code.trim().toUpperCase(Locale.ROOT));
+            return true;
+        }
+        return false;
     }
 
     private void attemptConnect() {

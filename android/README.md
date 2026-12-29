@@ -3,15 +3,15 @@
 PocketDex 的原生 Android 应用壳：首次启动是原生配置页（服务器地址 + 可选的一次性配对码），之后由 WebView 加载服务器下发的 PocketDex 界面，再次启动直接进入应用。界面与 PWA 同源，服务器升级后应用内自动同步；原生层只负责配置、启动与少量桥接。
 
 - 包名：`xyz.tidez.pocketdex`
-- 版本：与仓库根目录 `pocketdex/__init__.py` 的 `VERSION` 保持一致（当前 0.2.0，versionCode 2）
+- 版本：与仓库根目录 `pocketdex/__init__.py` 的 `VERSION` 保持一致（当前 0.3.0，versionCode 3）
 - 系统要求：Android 8.0+（minSdk 26），targetSdk / compileSdk 35
 - 权限：仅 `INTERNET`、`ACCESS_NETWORK_STATE`
 - 依赖：无第三方库（纯 Android Framework Java）
 
 ## 使用
 
-1. 在服务器上生成一次性配对码：`python3 -m pocketdex pair`（默认 10 分钟内有效）。
-2. 首次打开应用，在原生配置页填写**服务器地址**（如 `http://100.x.y.z:8790`、`https://dex.example.com`，可省略 `http://`；右上角「粘贴」可取剪贴板）和**配对码**（可留空，进入应用后在配对页输入）。
+1. 在服务器上生成一次性配对码：`python3 -m pocketdex pair`（默认 10 分钟内有效），并打印**手机访问地址**、**一键配对链接**（`pocketdex://pair?url=…&code=…`）与**网页配对链接**（`http://<地址>/#/pair?code=…`）。若服务器只监听 `127.0.0.1`：同一 Wi-Fi/内网直连用 `./scripts/install.sh --lan` 让手机可访问服务器内网 IP，或改用 `--url` 指定公网 / Tailscale 地址。
+2. 把「一键配对链接」复制到手机剪贴板，首次打开应用后在原生配置页点右上角「粘贴」：应用自动识别链接、填好**服务器地址**和**配对码**并直接连接。也可以手动填写**服务器地址**（如 `http://192.168.1.10:8790`、`https://dex.example.com`，可省略 `http://`）与**配对码**（可留空，进入应用后在配对页输入）；「粘贴」不识别为配对链接时按纯文本填入地址框。
 3. 点「连接服务器」，应用请求 `GET /api/health` 验证服务器可达后进入应用；已填配对码时会自动打开应用内配对页并预填，默认设备名「Android 手机」，点「配对并连接」进入首页。
 4. 之后打开应用直接进入主界面；在「设置 → Android 应用」可查看版本，或点「更换服务器」回到原生配置页（已预填当前地址）。
 
@@ -72,7 +72,7 @@ keytool -genkeypair -keystore ~/.android/pocketdex-release.jks \
 cd android && ./gradlew assembleRelease
 "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign \
   --ks ~/.android/pocketdex-release.jks --ks-key-alias pocketdex \
-  --out PocketDex-0.2.0.apk app/build/outputs/apk/release/app-release-unsigned.apk
+  --out PocketDex-0.3.0.apk app/build/outputs/apk/release/app-release-unsigned.apk
 ```
 
 ## JS Bridge
@@ -82,7 +82,7 @@ cd android && ./gradlew assembleRelease
 | 方法 | 说明 |
 | --- | --- |
 | `isAndroidApp()` | 恒为 `true` |
-| `getVersion()` | 应用 `versionName`（如 `0.2.0`） |
+| `getVersion()` | 应用 `versionName`（如 `0.3.0`） |
 | `getServerUrl()` | 当前服务器地址 |
 | `openServerSettings()` | 打开原生配置页（更换服务器） |
 | `reload()` | 重新加载当前页面 |

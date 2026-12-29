@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-v0.2.0-2b2b2b">
+  <img alt="version" src="https://img.shields.io/badge/version-v0.3.0-2b2b2b">
   <img alt="python" src="https://img.shields.io/badge/python-3.11%2B-3776ab">
   <img alt="android" src="https://img.shields.io/badge/android-8.0%2B-3ddc84">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-green">
@@ -79,34 +79,36 @@ python3 -m pip install --user aiohttp cryptography
 python3 -m pocketdex serve
 # Once it works, Ctrl-C and switch to the resident user service:
 ./scripts/install.sh            # writes config, installs and starts pocketdex.service (systemd --user)
-python3 -m pocketdex doctor     # self-check: app-server connection, state dir, static assets
+# Want phones on the same Wi-Fi / LAN to connect directly? ./scripts/install.sh --lan (sets host to 0.0.0.0)
+python3 -m pocketdex doctor     # self-check: app-server connection, state dir, static assets, phone URL
 
-# 3. Create a one-time pairing code (valid for 10 minutes)
+# 3. Create a one-time pairing code (valid for 10 minutes); also prints the phone URL and a one-tap pair link
 python3 -m pocketdex pair
 ```
 
-Open PocketDex in a browser (see below), enter the **pairing code**, give the device a name, and you are in.
+Open PocketDex in a browser or the Android app (see below), enter the **pairing code** (or paste the one-tap pair link) and you are in.
 
 ### Reaching it from your phone
 
-The service binds `127.0.0.1:8790` by default and is never exposed to the public internet. Pick whichever fits your network:
+Everyone runs their own server and the phone connects to it directly — no relay service is involved. The service binds `127.0.0.1:8790` by default; pick whichever fits your network to make it reachable from your phone:
 
 | Option | How |
 | --- | --- |
+| **Same Wi-Fi / LAN** | Run `./scripts/install.sh --lan` (or set `host = "0.0.0.0"` in `config.toml`) and restart the service; open `http://<server LAN IP>:8790`. `pocketdex pair` detects and prints this address automatically. |
+| **Public IP / domain** | Set `host = "0.0.0.0"` and `public_url = "https://dex.example.com"` in `config.toml`; always put HTTPS in front for public exposure. |
 | **Tailscale (recommended)** | Join the server and phone to the same tailnet; either set `host = "0.0.0.0"` or proxy the local port with `tailscale serve`, then open `http://<tailscale-ip>:8790` or the HTTPS name Tailscale assigns. |
-| **WireGuard / LAN** | Connect to your VPN and open port 8790 on the server's private IP. |
 | **nginx + HTTPS** | Reverse-proxy to `127.0.0.1:8790` with HTTPS enabled (required for Web Push). Forward `/` and `/api/ws` (WebSocket); no extra CSRF setup is needed. |
 | **SSH tunnel (temporary)** | `ssh -N -L 8790:127.0.0.1:8790 <server>` and open `http://127.0.0.1:8790` on your computer. |
 
-> Tailscale or an SSH tunnel is recommended for phones; if you expose it publicly, always put HTTPS in front. On iOS, Web Push only works over HTTPS after adding the PWA to the Home Screen.
+> Tailscale, LAN direct access or an HTTPS domain is recommended for phones; if you expose it publicly, always put HTTPS in front. On iOS, Web Push only works over HTTPS after adding the PWA to the Home Screen.
 
 ## Android app
 
 Besides installing the PWA to your home screen, you can install the native Android app **PocketDex for Android** (`xyz.tidez.pocketdex`, Android 8.0+). The app only provides a native setup screen (server URL + pairing code) and a WebView hosting the UI served by your server; the chat UI is the same PWA code, so it updates with the server without reinstalling the APK.
 
-1. Download the APK from [Releases](https://github.com/Tidezolar/pocketdex/releases) (`PocketDex-0.2.0.apk`) and install it (allow installing from unknown sources on first install).
-2. Create a one-time pairing code on the server: `python3 -m pocketdex pair` (valid for 10 minutes).
-3. Open **PocketDex**, enter the **server URL** (e.g. `http://100.x.y.z:8790`, `https://dex.example.com`; `http://` may be omitted) and the **pairing code** (optional — leave it blank to enter it on the in-app pair page), then tap “连接服务器” (Connect). The “粘贴” (Paste) button fills the URL from the clipboard.
+1. Download the APK from [Releases](https://github.com/Tidezolar/pocketdex/releases) (`PocketDex-0.3.0.apk`) and install it (allow installing from unknown sources on first install).
+2. On the server run `python3 -m pocketdex pair`: it creates a one-time pairing code (valid for 10 minutes) and prints the **phone URL**, a **one-tap pair link** (`pocketdex://pair?url=…&code=…`) and a browser pair link (`http://<host>/#/pair?code=…`). If it only says the server is listening on 127.0.0.1, run `./scripts/install.sh --lan` to make it reachable on your network (or pass `--url` with your public/Tailscale address).
+3. Copy the one-tap pair link to your phone clipboard, open **PocketDex** and tap “粘贴” (Paste): the app recognises the link, fills in the server URL and pairing code and connects straight away. Or fill the fields manually: **server URL** (e.g. `http://192.168.1.10:8790`, `https://dex.example.com`; `http://` may be omitted) and **pairing code** (optional — leave it blank to enter it on the in-app pair page), then tap “连接服务器” (Connect).
 4. The app probes `GET /api/health` to confirm the server is reachable, then enters the app: if a pairing code was given it is pre-filled on the in-app pair page with the default device name “Android 手机” (editable); tap “配对并连接” (Pair & connect) to reach the home screen. Later launches go straight into the app; to switch servers use *Settings → Android 应用 → 更换服务器* (pre-filled with the current address).
 
 > - The app only requests `INTERNET` and `ACCESS_NETWORK_STATE` and allows cleartext `http://` (for Tailscale / LAN / SSH tunnels); use HTTPS when exposed publicly.
@@ -151,10 +153,10 @@ Environment variables `POCKETDEX_HOST`, `POCKETDEX_PORT`, `POCKETDEX_SOCKET`, `P
 
 | Command | Description |
 | --- | --- |
-| `python3 -m pocketdex serve` | Start the HTTP/WebSocket service and serve the bundled PWA. `--host`, `--port`, `--socket`, `--public-url`, `--poll-interval`, `--quiet` override config. |
-| `python3 -m pocketdex pair` | Create a one-time pairing code (600 s by default, `--ttl` up to 1800). With `--url https://your-host` it also prints a pair link. |
+| `python3 -m pocketdex serve` | Start the HTTP/WebSocket service and serve the bundled PWA. `--host`, `--port`, `--socket`, `--public-url`, `--poll-interval`, `--quiet` override config; the startup banner prints the phone URL. |
+| `python3 -m pocketdex pair` | Create a one-time pairing code (600 s by default, `--ttl` up to 1800), infer a phone-reachable address, and print the **phone URL**, a **one-tap pair link** `pocketdex://pair?url=…&code=…` and a **browser pair link** `http://…/#/pair?code=…`; `--url https://your-host` overrides the address. |
 | `python3 -m pocketdex devices` | List paired devices; `--revoke <DEVICE_ID>` revokes one. |
-| `python3 -m pocketdex doctor` | Print a JSON self-check: app-server connectivity, devices/projects in state, PWA directory. |
+| `python3 -m pocketdex doctor` | Print a JSON self-check: app-server connectivity, devices/projects in state, PWA directory, plus the bind address and suggested phone URLs (`access`). |
 | `python3 -m pocketdex --version` | Print the version. |
 
 ## Notifications
@@ -226,6 +228,7 @@ tools/                icon generators (PWA and Android)
 
 | Version | Changes |
 | --- | --- |
+| v0.3.0 | Simpler direct connection to everyone's own server: `pocketdex pair` infers a phone-reachable address and prints the phone URL, a one-tap pair link (`pocketdex://pair?…`) and a browser pair link; `serve` banner and `doctor` show phone URLs; `install.sh --lan` switches the bind address to `0.0.0.0` for same-Wi-Fi / LAN access; the Android setup screen's “粘贴” (Paste) button recognises those pair links, fills in the URL and code and connects automatically. |
 | v0.2.0 | Added PocketDex for Android: native setup screen (server URL + pairing code, verifies the server is reachable before continuing), WebView hosting the server-delivered PWA, an Android section in Settings with “Change server”, `pocketdex://pair` / `pocketdex://setup` deep links, file chooser and Back-button handling, in-app guidance to use ntfy; adaptive launcher icon and splash icon; plain Android Framework with no third-party dependencies. |
 | v0.1.0 | Initial release: single-user pairing and device management; project and thread lists; streaming replies, history paging, interrupt and steer; Markdown / GFM tables / code blocks / images; image upload and signed local-image URLs; command approvals; Web Push and ntfy notifications; light/dark themes; PWA app shell with offline cache and auto-reconnect; systemd installer and end-to-end smoke script. |
 
