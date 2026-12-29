@@ -10,10 +10,10 @@ android {
         applicationId "xyz.tidez.pocketdex"
         minSdk 26
         targetSdk 35
-        versionCode 3
-        versionName "0.3.0"
+        versionCode 4
+        versionName "0.4.0"
         // The app is a thin client for the user's own PocketDex server: no bundled keys,
-        // no analytics, no third-party SDKs.
+        // no analytics, no third-party SDKs (JSch is only for the optional SSH tunnel).
     }
 
     buildTypes {
@@ -34,4 +34,7 @@ android {
     }
 }
 
-// No dependencies block on purpose: only Android framework APIs are used.
+dependencies {
+    // Built-in SSH tunnel support (only used when the server sits behind a campus network / jump host).
+    implementation 'com.github.mwiede:jsch:2.28.10'
+}

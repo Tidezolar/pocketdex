@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -96,6 +97,103 @@ class PairCommandTests(unittest.TestCase):
         )
         output = self.run_pair()
         self.assertIn("一键配对链接: pocketdex://pair?url=https%3A%2F%2Fdex.example.com&code=", output)
+
+
+class SshPairTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.state = str(self.root / "state")
+        self.config = str(self.root / "config.toml")
+        self.authorized_keys = self.root / "authorized_keys"
+
+    def run_ssh_pair(self, *extra: str) -> str:
+        out = io.StringIO()
+        args = [
+            "ssh-pair",
+            "--config", self.config,
+            "--state", self.state,
+            "--authorized-keys", str(self.authorized_keys),
+            *extra,
+        ]
+        with contextlib.redirect_stdout(out):
+            code = cli.main(args)
+        self.assertEqual(code, 0)
+        return out.getvalue()
+
+    def test_parse_gateway(self):
+        self.assertEqual(cli.parse_gateway("192.144.128.48:33167"), ("192.144.128.48", 33167))
+        self.assertEqual(cli.parse_gateway("dex.example.com"), ("dex.example.com", 22))
+        self.assertEqual(cli.parse_gateway("[::1]:2200"), ("::1", 2200))
+        with self.assertRaises(ValueError):
+            cli.parse_gateway("")
+
+    def test_ssh_pair_link_round_trip(self):
+        pem, public_line = cli.load_or_create_ssh_key(Path(self.state))
+        link = cli.ssh_pair_link("192.144.128.48", 33167, "zhaoxichao", 18790, "ABCD1234", pem)
+        self.assertTrue(link.startswith("pocketdex://pair?"))
+        from urllib.parse import parse_qs, urlparse
+
+        parsed = urlparse(link)
+        params = parse_qs(parsed.query)
+        self.assertEqual(parsed.scheme, "pocketdex")
+        self.assertEqual(parsed.netloc, "pair")
+        self.assertEqual(params["url"], ["http://127.0.0.1:18790"])
+        self.assertEqual(params["code"], ["ABCD1234"])
+        self.assertEqual(params["ssh_host"], ["192.144.128.48"])
+        self.assertEqual(params["ssh_port"], ["33167"])
+        self.assertEqual(params["ssh_user"], ["zhaoxichao"])
+        import base64
+
+        raw = params["ssh_key"][0]
+        decoded = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))
+        self.assertEqual(decoded, pem)
+        self.assertIn(b"EC PRIVATE KEY", decoded)
+        self.assertTrue(public_line.startswith("ecdsa-sha2-nistp256 "))
+
+    def test_ssh_key_is_reused_and_private(self):
+        pem1, pub1 = cli.load_or_create_ssh_key(Path(self.state))
+        pem2, pub2 = cli.load_or_create_ssh_key(Path(self.state))
+        self.assertEqual(pem1, pem2)
+        self.assertEqual(pub1, pub2)
+        key_path = Path(self.state) / "ssh" / "id_ecdsa"
+        self.assertTrue(key_path.exists())
+        if hasattr(os, "getuid"):  # POSIX permissions only; Windows chmod is best-effort
+            self.assertEqual(key_path.stat().st_mode & 0o077, 0)
+
+    def test_ensure_authorized_key_adds_restricted_line_once(self):
+        _pem, public_line = cli.load_or_create_ssh_key(Path(self.state))
+        self.authorized_keys.write_text("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest user@laptop\n", encoding="utf-8")
+        self.assertTrue(cli.ensure_authorized_key(public_line, 8790, self.authorized_keys))
+        self.assertFalse(cli.ensure_authorized_key(public_line, 8790, self.authorized_keys))
+        lines = self.authorized_keys.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertIn('restrict,port-forwarding,permitopen="127.0.0.1:8790",command="/bin/false"', lines[1])
+        self.assertTrue(lines[1].endswith(" pocketdex-android"))
+        if hasattr(os, "getuid"):
+            self.assertEqual(self.authorized_keys.stat().st_mode & 0o077, 0)
+
+    def test_cmd_ssh_pair_prints_link_and_adds_key(self):
+        output = self.run_ssh_pair("--gateway", "192.144.128.48:33167", "--ssh-user", "zhaoxichao", "--ttl", "600")
+        self.assertIn("配对码: ", output)
+        self.assertIn("有效期: 10 分钟", output)
+        self.assertIn("SSH 网关: 192.144.128.48:33167（用户 zhaoxichao）", output)
+        self.assertIn("已添加受限 SSH 公钥", output)
+        self.assertIn("pocketdex://pair?url=http%3A%2F%2F127.0.0.1%3A18790&code=", output)
+        self.assertIn("&ssh_host=192.144.128.48&ssh_port=33167&ssh_user=zhaoxichao&ssh_key=", output)
+        self.assertEqual(len(self.authorized_keys.read_text(encoding="utf-8").splitlines()), 1)
+        second = self.run_ssh_pair("--gateway", "192.144.128.48:33167", "--ssh-user", "zhaoxichao", "--local-port", "18800")
+        self.assertIn("authorized_keys 中已有该受限 SSH 公钥", second)
+        self.assertEqual(len(self.authorized_keys.read_text(encoding="utf-8").splitlines()), 1)
+        self.assertIn("url=http%3A%2F%2F127.0.0.1%3A18800", second)
+
+    def test_cmd_ssh_pair_requires_gateway(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as ctx:
+            cli.main(["ssh-pair", "--config", self.config, "--state", self.state])
+        self.assertEqual(ctx.exception.code, 2)
+        self.assertIn("gateway", err.getvalue())
 
 
 if __name__ == "__main__":

@@ -16,6 +16,24 @@
     <string name="setup_footer">使用你自己的服务器与 Codex 账号\n数据不离开你的服务器</string>
     <string name="setup_footer_version">PocketDex for Android v%1$s\n使用你自己的服务器与 Codex 账号 · 数据不离开你的服务器</string>
 
+    <string name="setup_ssh_toggle">通过 SSH 通道连接（服务器在校园网 / 内网）</string>
+    <string name="setup_ssh_toggle_hint">服务器没有公网地址、只开放了 SSH 网关时勾选。App 会在本机建立加密的端口转发，手机无需再装其他工具。</string>
+    <string name="setup_ssh_host_label">SSH 网关地址与端口</string>
+    <string name="setup_ssh_host_hint">192.144.128.48</string>
+    <string name="setup_ssh_port_hint">33167</string>
+    <string name="setup_ssh_user_label">SSH 用户名</string>
+    <string name="setup_ssh_user_hint">zhaoxichao</string>
+    <string name="setup_ssh_password_label">SSH 密码（可选）</string>
+    <string name="setup_ssh_password_hint">已载入配对链接中的密钥时可留空</string>
+    <string name="setup_ssh_key_none">尚未载入 SSH 密钥：将使用上方密码登录 SSH 网关。</string>
+    <string name="setup_ssh_key_loaded">已载入配对链接中的受限 SSH 密钥，无需填写密码。</string>
+    <string name="setup_ssh_hint">在服务器上运行 python3 -m pocketdex ssh-pair --gateway 192.144.128.48:33167，把打印的一键配对链接复制到手机剪贴板后点「粘贴」，会自动填好地址、配对码与 SSH 通道并连接。</string>
+    <string name="setup_ssh_connecting">正在建立 SSH 通道…</string>
+    <string name="setup_ssh_invalid_host">请填写 SSH 网关地址</string>
+    <string name="setup_ssh_invalid_port">SSH 端口应为 1-65535 的数字</string>
+    <string name="setup_ssh_invalid_user">请填写 SSH 用户名</string>
+    <string name="setup_ssh_invalid_credentials">请填写 SSH 密码，或粘贴服务器生成的 ssh-pair 配对链接</string>
+
     <!-- Error overlay -->
     <string name="error_title">无法连接到服务器</string>
     <string name="error_retry">重试</string>

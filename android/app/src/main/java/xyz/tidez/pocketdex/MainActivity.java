@@ -54,6 +54,8 @@ public class MainActivity extends Activity {
     private String baseUrl = "";
     private String errorUrl = "";
     private ValueCallback<Uri[]> pendingFileCallback;
+    private boolean connectingTunnel;
+    private boolean resumedOnce;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -77,12 +79,7 @@ public class MainActivity extends Activity {
         setupWebView();
 
         Button retryBtn = findViewById(R.id.error_retry);
-        retryBtn.setOnClickListener(v -> {
-            String target = errorUrl != null && !errorUrl.isEmpty() ? errorUrl : (baseUrl + "/");
-            hideError();
-            progressBar.setVisibility(View.VISIBLE);
-            webView.loadUrl(target);
-        });
+        retryBtn.setOnClickListener(v -> retryConnection());
         Button changeBtn = findViewById(R.id.error_change);
         changeBtn.setOnClickListener(v -> openServerSetup());
 
@@ -104,6 +101,14 @@ public class MainActivity extends Activity {
             webView.onResume();
             webView.evaluateJavascript("window.dispatchEvent(new Event('pocketdex:visible'))", null);
         }
+        boolean first = !resumedOnce;
+        resumedOnce = true;
+        if (!first && webView != null && ServerConfig.isSshEnabled(this)
+                && !SshTunnel.isConnected() && !connectingTunnel) {
+            // Android may have torn down the SSH session while we were in the background.
+            if (errorView.getVisibility() == View.VISIBLE) startTunnel(true);
+            else startTunnel(false);
+        }
     }
 
     @Override
@@ -123,6 +128,7 @@ public class MainActivity extends Activity {
             webView.destroy();
             webView = null;
         }
+        if (isFinishing()) SshTunnel.stop();
         super.onDestroy();
     }
 
@@ -255,6 +261,49 @@ public class MainActivity extends Activity {
     }
 
     private void loadStartUrl() {
+        if (ServerConfig.isSshEnabled(this)) {
+            startTunnel(true);
+            return;
+        }
+        SshTunnel.stop();
+        loadWebStartUrl();
+    }
+
+    /**
+     * Starts (or reuses) the built-in SSH tunnel in the background. When reloadOnSuccess
+     * is true the WebView is pointed at the local forwarded address afterwards.
+     */
+    private void startTunnel(boolean reloadOnSuccess) {
+        if (connectingTunnel) return;
+        connectingTunnel = true;
+        hideError();
+        progressBar.setVisibility(View.VISIBLE);
+        final String host = ServerConfig.getSshHost(this);
+        final int port = ServerConfig.getSshPort(this);
+        final String user = ServerConfig.getSshUser(this);
+        final String password = ServerConfig.getSshPassword(this);
+        final String keyPem = ServerConfig.getSshPrivateKey(this);
+        final int localPort = ServerConfig.getSshLocalPort(this);
+        new Thread(() -> {
+            try {
+                SshTunnel.ensureStarted(getApplicationContext(), host, port, user, password, keyPem, localPort);
+                runOnUiThread(() -> {
+                    connectingTunnel = false;
+                    if (isFinishing() || isDestroyed()) return;
+                    if (reloadOnSuccess) loadWebStartUrl();
+                    else if (errorView.getVisibility() == View.VISIBLE) loadWebStartUrl();
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    connectingTunnel = false;
+                    if (isFinishing() || isDestroyed()) return;
+                    showError(baseUrl + "/", "SSH 通道连接失败", SshTunnel.describeError(error));
+                });
+            }
+        }, "pocketdex-ssh").start();
+    }
+
+    private void loadWebStartUrl() {
         String url = baseUrl + "/";
         String code = ServerConfig.consumePendingPairCode(this);
         if (!code.isEmpty()) url = baseUrl + "/#/pair?code=" + Uri.encode(code);
@@ -263,10 +312,27 @@ public class MainActivity extends Activity {
         webView.loadUrl(url);
     }
 
+    private void retryConnection() {
+        if (ServerConfig.isSshEnabled(this)) {
+            SshTunnel.stop();
+            startTunnel(true);
+            return;
+        }
+        String target = errorUrl != null && !errorUrl.isEmpty() ? errorUrl : (baseUrl + "/");
+        hideError();
+        progressBar.setVisibility(View.VISIBLE);
+        webView.loadUrl(target);
+    }
+
     private void showError(String failedUrl, String title, String detail) {
         errorUrl = failedUrl;
         errorTitle.setText(title);
-        errorDetail.setText(detail + "\n" + baseUrl);
+        StringBuilder text = new StringBuilder(detail).append("\n").append(baseUrl);
+        if (ServerConfig.isSshEnabled(this)) {
+            text.append("\nSSH 网关: ").append(ServerConfig.getSshUser(this)).append("@")
+                    .append(ServerConfig.getSshHost(this)).append(":").append(ServerConfig.getSshPort(this));
+        }
+        errorDetail.setText(text.toString());
         progressBar.setVisibility(View.GONE);
         webView.setVisibility(View.GONE);
         errorView.setVisibility(View.VISIBLE);

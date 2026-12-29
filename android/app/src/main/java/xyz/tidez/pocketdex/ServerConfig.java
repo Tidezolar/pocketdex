@@ -13,6 +13,17 @@ final class ServerConfig {
     private static final String KEY_BASE_URL = "base_url";
     private static final String KEY_PENDING_CODE = "pending_pair_code";
     private static final String KEY_LAST_VERSION = "last_version";
+    private static final String KEY_SSH_ENABLED = "ssh_enabled";
+    private static final String KEY_SSH_HOST = "ssh_host";
+    private static final String KEY_SSH_PORT = "ssh_port";
+    private static final String KEY_SSH_USER = "ssh_user";
+    private static final String KEY_SSH_PASSWORD = "ssh_password";
+    private static final String KEY_SSH_KEY = "ssh_key";
+    private static final String KEY_SSH_LOCAL_PORT = "ssh_local_port";
+    private static final String KEY_SSH_HOST_KEY_PREFIX = "ssh_host_key_";
+
+    static final int DEFAULT_SSH_PORT = 22;
+    static final int DEFAULT_SSH_LOCAL_PORT = 18790;
 
     private ServerConfig() {}
 
@@ -43,6 +54,71 @@ final class ServerConfig {
             p.edit().remove(KEY_PENDING_CODE).commit();
         }
         return value == null ? "" : value;
+    }
+
+    // -- SSH tunnel config (for servers behind a campus network / jump host) -----
+
+    static boolean isSshEnabled(Context context) {
+        SharedPreferences p = prefs(context);
+        boolean enabled = p.getBoolean(KEY_SSH_ENABLED, false);
+        String host = p.getString(KEY_SSH_HOST, "");
+        String user = p.getString(KEY_SSH_USER, "");
+        return enabled && host != null && !host.isEmpty() && user != null && !user.isEmpty();
+    }
+
+    static String getSshHost(Context context) {
+        String value = prefs(context).getString(KEY_SSH_HOST, "");
+        return value == null ? "" : value;
+    }
+
+    static int getSshPort(Context context) {
+        return prefs(context).getInt(KEY_SSH_PORT, DEFAULT_SSH_PORT);
+    }
+
+    static String getSshUser(Context context) {
+        String value = prefs(context).getString(KEY_SSH_USER, "");
+        return value == null ? "" : value;
+    }
+
+    static String getSshPassword(Context context) {
+        String value = prefs(context).getString(KEY_SSH_PASSWORD, "");
+        return value == null ? "" : value;
+    }
+
+    static String getSshPrivateKey(Context context) {
+        String value = prefs(context).getString(KEY_SSH_KEY, "");
+        return value == null ? "" : value;
+    }
+
+    static int getSshLocalPort(Context context) {
+        return prefs(context).getInt(KEY_SSH_LOCAL_PORT, DEFAULT_SSH_LOCAL_PORT);
+    }
+
+    static void saveSshConfig(Context context, boolean enabled, String host, int port, String user,
+                              String password, String privateKeyPem, int localPort) {
+        prefs(context).edit()
+                .putBoolean(KEY_SSH_ENABLED, enabled)
+                .putString(KEY_SSH_HOST, host == null ? "" : host.trim())
+                .putInt(KEY_SSH_PORT, port)
+                .putString(KEY_SSH_USER, user == null ? "" : user.trim())
+                .putString(KEY_SSH_PASSWORD, password == null ? "" : password)
+                .putString(KEY_SSH_KEY, privateKeyPem == null ? "" : privateKeyPem)
+                .putInt(KEY_SSH_LOCAL_PORT, localPort)
+                .commit();
+    }
+
+    static void setSshEnabled(Context context, boolean enabled) {
+        prefs(context).edit().putBoolean(KEY_SSH_ENABLED, enabled).commit();
+    }
+
+    /** Trust-on-first-use SSH host key fingerprint (SHA-256 hex) for host:port. */
+    static String getSshHostKey(Context context, String endpoint) {
+        String value = prefs(context).getString(KEY_SSH_HOST_KEY_PREFIX + endpoint, "");
+        return value == null ? "" : value;
+    }
+
+    static void setSshHostKey(Context context, String endpoint, String fingerprint) {
+        prefs(context).edit().putString(KEY_SSH_HOST_KEY_PREFIX + endpoint, fingerprint).commit();
     }
 
     static String appVersion(Context context) {

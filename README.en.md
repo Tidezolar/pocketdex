@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-v0.3.0-2b2b2b">
+  <img alt="version" src="https://img.shields.io/badge/version-v0.4.0-2b2b2b">
   <img alt="python" src="https://img.shields.io/badge/python-3.11%2B-3776ab">
   <img alt="android" src="https://img.shields.io/badge/android-8.0%2B-3ddc84">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-green">
@@ -37,7 +37,7 @@ A native Android shell, **PocketDex for Android** (`android/`), is included too:
 - **Completion notifications**: Web Push (VAPID, no third-party service) and ntfy. On iOS, Web Push requires adding the PWA to the Home Screen first.
 - **Appearance & settings**: follow system / light / dark themes; server status, paired devices and notification settings live on one page.
 - **PWA**: install to the home screen; a Service Worker caches the app shell, and the UI reconnects automatically with a banner if the connection drops.
-- **Android app**: a native shell under `android/` (Android 8.0+, zero third-party dependencies): the first launch shows a native setup screen for the server URL and pairing code (the code may be left blank to pair inside the app); afterwards a WebView hosts the UI served by your server and later launches go straight into the app. Settings offers “更换服务器” (Change server) and `pocketdex://pair` / `pocketdex://setup` deep links work; since browser Web Push is unavailable inside the app, it points you to ntfy.
+- **Android app**: a native shell under `android/` (Android 8.0+): the first launch shows a native setup screen for the server URL and pairing code (the code may be left blank to pair inside the app); afterwards a WebView hosts the UI served by your server and later launches go straight into the app. Settings offers “更换服务器” (Change server) and `pocketdex://pair` / `pocketdex://setup` deep links work; **built-in SSH tunnel**: when the server sits behind a campus network / jump host, `pocketdex ssh-pair` prints a pair link that makes the app forward a local port over SSH automatically; since browser Web Push is unavailable inside the app, it points you to ntfy.
 
 ## Screenshots
 
@@ -99,17 +99,37 @@ Everyone runs their own server and the phone connects to it directly — no rela
 | **Tailscale (recommended)** | Join the server and phone to the same tailnet; either set `host = "0.0.0.0"` or proxy the local port with `tailscale serve`, then open `http://<tailscale-ip>:8790` or the HTTPS name Tailscale assigns. |
 | **nginx + HTTPS** | Reverse-proxy to `127.0.0.1:8790` with HTTPS enabled (required for Web Push). Forward `/` and `/api/ws` (WebSocket); no extra CSRF setup is needed. |
 | **SSH tunnel (temporary)** | `ssh -N -L 8790:127.0.0.1:8790 <server>` and open `http://127.0.0.1:8790` on your computer. |
+| **SSH tunnel (campus network / jump host, built into the Android app)** | When the server has no public address and only an SSH gateway is reachable: run `python3 -m pocketdex ssh-pair --gateway <host:port>` on the server, copy the one-tap pair link to your phone and tap “粘贴” (Paste) on the PocketDex Android setup screen. The app opens an SSH port forward with a dedicated restricted key — no Termux, VPN or extra relay needed. |
 
-> Tailscale, LAN direct access or an HTTPS domain is recommended for phones; if you expose it publicly, always put HTTPS in front. On iOS, Web Push only works over HTTPS after adding the PWA to the Home Screen.
+> Tailscale, LAN direct access or an HTTPS domain is recommended for phones; if you expose it publicly, always put HTTPS in front. On iOS, Web Push only works over HTTPS after adding the PWA to the Home Screen. If the server is only reachable through an SSH gateway (e.g. a campus-network machine), use the Android app's built-in SSH tunnel.
 
 ## Android app
 
 Besides installing the PWA to your home screen, you can install the native Android app **PocketDex for Android** (`xyz.tidez.pocketdex`, Android 8.0+). The app only provides a native setup screen (server URL + pairing code) and a WebView hosting the UI served by your server; the chat UI is the same PWA code, so it updates with the server without reinstalling the APK.
 
-1. Download the APK from [Releases](https://github.com/Tidezolar/pocketdex/releases) (`PocketDex-0.3.0.apk`) and install it (allow installing from unknown sources on first install).
+1. Download the APK from [Releases](https://github.com/Tidezolar/pocketdex/releases) (`PocketDex-0.4.0.apk`) and install it (allow installing from unknown sources on first install).
 2. On the server run `python3 -m pocketdex pair`: it creates a one-time pairing code (valid for 10 minutes) and prints the **phone URL**, a **one-tap pair link** (`pocketdex://pair?url=…&code=…`) and a browser pair link (`http://<host>/#/pair?code=…`). If it only says the server is listening on 127.0.0.1, run `./scripts/install.sh --lan` to make it reachable on your network (or pass `--url` with your public/Tailscale address).
 3. Copy the one-tap pair link to your phone clipboard, open **PocketDex** and tap “粘贴” (Paste): the app recognises the link, fills in the server URL and pairing code and connects straight away. Or fill the fields manually: **server URL** (e.g. `http://192.168.1.10:8790`, `https://dex.example.com`; `http://` may be omitted) and **pairing code** (optional — leave it blank to enter it on the in-app pair page), then tap “连接服务器” (Connect).
 4. The app probes `GET /api/health` to confirm the server is reachable, then enters the app: if a pairing code was given it is pre-filled on the in-app pair page with the default device name “Android 手机” (editable); tap “配对并连接” (Pair & connect) to reach the home screen. Later launches go straight into the app; to switch servers use *Settings → Android 应用 → 更换服务器* (pre-filled with the current address).
+
+**Server behind a campus network / jump host (SSH gateway only)**: keep the server bound to `127.0.0.1` and run on the server:
+
+```bash
+python3 -m pocketdex ssh-pair --gateway 192.144.128.48:33167 --ssh-user <your-ssh-user>
+```
+
+(`--gateway` is the SSH entry your phone can reach; omit `:port` for port 22. `--local-port` defaults to `18790`.) The command:
+
+- generates (or reuses) a dedicated ECDSA key at `~/.local/state/pocketdex/ssh/id_ecdsa` and appends a restricted public key to `~/.ssh/authorized_keys`: `restrict,port-forwarding,permitopen="127.0.0.1:8790",command="/bin/false"` — forwarding only to the PocketDex port, no shell access;
+- creates a one-time pairing code and a **one-tap pair link carrying the SSH settings** (`pocketdex://pair?url=…&code=…&ssh_host=…&ssh_port=…&ssh_user=…&ssh_key=…`).
+
+Copy the whole link to the phone clipboard and tap “粘贴” on the PocketDex setup screen: the app ticks “通过 SSH 通道连接” (Connect via SSH tunnel), fills in the gateway, port and user, loads the dedicated key, forwards local `127.0.0.1:18790` to the server's `127.0.0.1:8790`, probes `/api/health` and opens the in-app pair page. Every later launch and return from the background reconnects the tunnel automatically.
+
+Without a pair link you can tick the SSH option manually and enter the gateway, port, SSH user and password (when the server allows SSH password login).
+
+> - The pair link contains a port-forwarding-only private key; treat it like a password and do not share it. The app keeps it in private `SharedPreferences`. The first connection remembers the SSH host fingerprint (TOFU) and rejects later changes.
+> - Re-running `ssh-pair` on the same server reuses the key; to revoke SSH access entirely, delete the `pocketdex-android` line from `~/.ssh/authorized_keys` (the key is shared by every phone paired with a `ssh-pair` link from this server; individual device tokens can still be revoked in Settings).
+> - The phone must be able to reach `--gateway`; `ssh-pair` links require PocketDex for Android v0.4.0 or newer.
 
 > - The app only requests `INTERNET` and `ACCESS_NETWORK_STATE` and allows cleartext `http://` (for Tailscale / LAN / SSH tunnels); use HTTPS when exposed publicly.
 > - Browser Web Push is unavailable inside the app; configure **ntfy** under *Settings → 完成通知* (with the ntfy app) for lock-screen alerts.
@@ -126,7 +146,7 @@ cd android
 ./gradlew assembleDebug     # output: app/build/outputs/apk/debug/app-debug.apk
 ```
 
-The app is plain Java on the Android Framework with no third-party dependencies; icons and splash art are generated by `python3 tools/make_android_icons.py`. See [android/README.md](android/README.md) for release signing, the JS bridge and the project layout.
+The app is plain Java on the Android Framework; the only third-party dependency is JSch (`com.github.mwiede:jsch`) for the optional SSH tunnel. Icons and splash art are generated by `python3 tools/make_android_icons.py`. See [android/README.md](android/README.md) for release signing, the JS bridge and the project layout.
 
 ## Configuration
 
@@ -228,6 +248,7 @@ tools/                icon generators (PWA and Android)
 
 | Version | Changes |
 | --- | --- |
+| v0.4.0 | Built-in SSH tunnel in the Android app: new `pocketdex ssh-pair --gateway host:port` generates/reuses a dedicated restricted ECDSA key (forwarding to `127.0.0.1:8790` only, no shell), appends it to `authorized_keys` and prints a one-tap pair link carrying `ssh_host / ssh_port / ssh_user / ssh_key`; the Android setup screen recognises that link (ticks “Connect via SSH tunnel”, fills gateway, user and key) or accepts gateway + password manually; the app uses JSch to forward local `127.0.0.1:18790` to the server's `127.0.0.1:8790` and reconnects on launch, retry and resume, remembering the host key on first use (TOFU). Meant for servers behind a campus network / jump host — no Termux or extra relay on the phone. |
 | v0.3.0 | Simpler direct connection to everyone's own server: `pocketdex pair` infers a phone-reachable address and prints the phone URL, a one-tap pair link (`pocketdex://pair?…`) and a browser pair link; `serve` banner and `doctor` show phone URLs; `install.sh --lan` switches the bind address to `0.0.0.0` for same-Wi-Fi / LAN access; the Android setup screen's “粘贴” (Paste) button recognises those pair links, fills in the URL and code and connects automatically. |
 | v0.2.0 | Added PocketDex for Android: native setup screen (server URL + pairing code, verifies the server is reachable before continuing), WebView hosting the server-delivered PWA, an Android section in Settings with “Change server”, `pocketdex://pair` / `pocketdex://setup` deep links, file chooser and Back-button handling, in-app guidance to use ntfy; adaptive launcher icon and splash icon; plain Android Framework with no third-party dependencies. |
 | v0.1.0 | Initial release: single-user pairing and device management; project and thread lists; streaming replies, history paging, interrupt and steer; Markdown / GFM tables / code blocks / images; image upload and signed local-image URLs; command approvals; Web Push and ntfy notifications; light/dark themes; PWA app shell with offline cache and auto-reconnect; systemd installer and end-to-end smoke script. |

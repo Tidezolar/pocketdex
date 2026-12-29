@@ -11,10 +11,12 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.InputType;
+import android.util.Base64;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.ProgressBar;
 import android.widget.TextView;
@@ -50,6 +52,17 @@ public class SetupActivity extends Activity {
     private boolean connecting;
     private boolean fromApp;
 
+    private CheckBox sshToggle;
+    private View sshFields;
+    private EditText sshHostInput;
+    private EditText sshPortInput;
+    private EditText sshUserInput;
+    private EditText sshPasswordInput;
+    private TextView sshKeyState;
+    /** PEM private key currently loaded (from an ssh-pair link or saved config); empty when using password auth. */
+    private String pendingSshKey = "";
+    private String lastDirectUrl = "";
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -80,6 +93,25 @@ public class SetupActivity extends Activity {
         statusText = findViewById(R.id.setup_status);
         TextView pasteBtn = findViewById(R.id.setup_paste);
         TextView footer = findViewById(R.id.setup_footer);
+        sshToggle = findViewById(R.id.setup_ssh_toggle);
+        sshFields = findViewById(R.id.setup_ssh_fields);
+        sshHostInput = findViewById(R.id.setup_ssh_host);
+        sshPortInput = findViewById(R.id.setup_ssh_port);
+        sshUserInput = findViewById(R.id.setup_ssh_user);
+        sshPasswordInput = findViewById(R.id.setup_ssh_password);
+        sshKeyState = findViewById(R.id.setup_ssh_key_state);
+
+        // Restore any previously used SSH gateway settings (fields stay hidden unless SSH mode is on).
+        String savedSshHost = ServerConfig.getSshHost(this);
+        if (!savedSshHost.isEmpty()) {
+            sshHostInput.setText(savedSshHost);
+            sshPortInput.setText(String.valueOf(ServerConfig.getSshPort(this)));
+            sshUserInput.setText(ServerConfig.getSshUser(this));
+            sshPasswordInput.setText(ServerConfig.getSshPassword(this));
+            pendingSshKey = ServerConfig.getSshPrivateKey(this);
+            updateSshKeyState();
+        }
+
         String version = ServerConfig.appVersion(this);
         footer.setText(version.isEmpty()
                 ? getString(R.string.setup_footer)
@@ -91,22 +123,67 @@ public class SetupActivity extends Activity {
             attemptConnect();
             return true;
         });
+        sshToggle.setOnCheckedChangeListener((buttonView, isChecked) -> applySshMode(isChecked));
 
         if (!saved.isEmpty()) {
             urlInput.setText(saved);
             urlInput.setSelection(saved.length());
             codeInput.requestFocus();
         }
+        if (ServerConfig.isSshEnabled(this)) {
+            sshToggle.setChecked(true);
+        }
 
         if (deepPair) {
-            String url = data.getQueryParameter("url");
-            String code = data.getQueryParameter("code");
-            if (url != null && !url.trim().isEmpty()) urlInput.setText(url.trim());
-            if (code != null && !code.trim().isEmpty()) codeInput.setText(code.trim().toUpperCase(Locale.ROOT));
+            applyPairLink(data.toString());
             attemptConnect();
         } else if (deepSetup) {
             String url = data.getQueryParameter("url");
             if (url != null && !url.trim().isEmpty()) urlInput.setText(url.trim());
+        }
+    }
+
+    /** Shows/hides the SSH gateway fields and keeps the server address in sync with SSH mode. */
+    private void applySshMode(boolean enabled) {
+        sshFields.setVisibility(enabled ? View.VISIBLE : View.GONE);
+        urlInput.setEnabled(!enabled);
+        String current = urlInput.getText().toString().trim();
+        if (enabled) {
+            if (!current.isEmpty() && !isLoopbackUrl(current)) lastDirectUrl = current;
+            if (current.isEmpty() || !isLoopbackUrl(current)) {
+                String local = "http://127.0.0.1:" + ServerConfig.DEFAULT_SSH_LOCAL_PORT;
+                urlInput.setText(local);
+                urlInput.setSelection(local.length());
+            }
+            updateSshKeyState();
+        } else {
+            if (isLoopbackUrl(current)) {
+                String restore = lastDirectUrl;
+                urlInput.setText(restore);
+                if (!restore.isEmpty()) urlInput.setSelection(restore.length());
+            }
+            lastDirectUrl = "";
+        }
+    }
+
+    private static boolean isLoopbackUrl(String value) {
+        return value.startsWith("http://127.0.0.1") || value.startsWith("https://127.0.0.1")
+                || value.startsWith("http://localhost") || value.startsWith("https://localhost");
+    }
+
+    private void updateSshKeyState() {
+        boolean hasKey = pendingSshKey != null && !pendingSshKey.trim().isEmpty();
+        sshKeyState.setText(hasKey ? R.string.setup_ssh_key_loaded : R.string.setup_ssh_key_none);
+        sshKeyState.setTextColor(getColor(hasKey ? R.color.text2 : R.color.text3));
+    }
+
+    private static String decodeSshKey(String encoded) {
+        try {
+            byte[] raw = Base64.decode(encoded, Base64.URL_SAFE | Base64.NO_PADDING | Base64.NO_WRAP);
+            String pem = new String(raw, StandardCharsets.UTF_8);
+            return pem.contains("PRIVATE KEY") ? pem : null;
+        } catch (Exception error) {
+            return null;
         }
     }
 
@@ -129,10 +206,11 @@ public class SetupActivity extends Activity {
     }
 
     /**
-     * Recognizes pairing links printed by `pocketdex pair`:
+     * Recognizes pairing links printed by `pocketdex pair` / `pocketdex ssh-pair`:
      *   pocketdex://pair?url=http%3A%2F%2Fhost%3A8790&code=ABCD1234
+     *   pocketdex://pair?url=http%3A%2F%2F127.0.0.1%3A18790&code=ABCD1234&ssh_host=...&ssh_port=...&ssh_user=...&ssh_key=...
      *   http://host:8790/#/pair?code=ABCD1234
-     * and fills the server address and pairing code fields.
+     * and fills the server address, pairing code and (when present) the SSH gateway fields.
      */
     private boolean applyPairLink(String text) {
         Uri uri;
@@ -145,6 +223,39 @@ public class SetupActivity extends Activity {
         if (scheme.equals("pocketdex") && "pair".equalsIgnoreCase(uri.getHost())) {
             String url = uri.getQueryParameter("url");
             String code = uri.getQueryParameter("code");
+            String sshHost = uri.getQueryParameter("ssh_host");
+            if (sshHost != null && !sshHost.trim().isEmpty()) {
+                // SSH tunnel pairing link generated by `pocketdex ssh-pair`.
+                sshHostInput.setText(sshHost.trim());
+                int port = ServerConfig.DEFAULT_SSH_PORT;
+                String portText = uri.getQueryParameter("ssh_port");
+                if (portText != null && !portText.trim().isEmpty()) {
+                    try {
+                        int parsed = Integer.parseInt(portText.trim());
+                        if (parsed > 0 && parsed <= 65535) port = parsed;
+                    } catch (NumberFormatException ignored) {
+                        // Keep the default SSH port.
+                    }
+                }
+                sshPortInput.setText(String.valueOf(port));
+                String sshUser = uri.getQueryParameter("ssh_user");
+                if (sshUser != null && !sshUser.trim().isEmpty()) sshUserInput.setText(sshUser.trim());
+                String sshKey = uri.getQueryParameter("ssh_key");
+                pendingSshKey = "";
+                if (sshKey != null && !sshKey.trim().isEmpty()) {
+                    String pem = decodeSshKey(sshKey.trim());
+                    if (pem != null) pendingSshKey = pem;
+                }
+                if (url != null && !url.trim().isEmpty()) urlInput.setText(url.trim());
+                if (code != null && !code.trim().isEmpty()) codeInput.setText(code.trim().toUpperCase(Locale.ROOT));
+                updateSshKeyState();
+                lastDirectUrl = "";
+                if (!sshToggle.isChecked()) sshToggle.setChecked(true);
+                else applySshMode(true);
+                return url != null && !url.trim().isEmpty();
+            }
+            // Direct pairing link: leave SSH mode so the remote URL stays editable.
+            if (sshToggle.isChecked()) sshToggle.setChecked(false);
             if (url != null && !url.trim().isEmpty()) urlInput.setText(url.trim());
             if (code != null && !code.trim().isEmpty()) codeInput.setText(code.trim().toUpperCase(Locale.ROOT));
             return url != null && !url.trim().isEmpty();
@@ -161,6 +272,7 @@ public class SetupActivity extends Activity {
                 }
             }
             if (code == null || code.trim().isEmpty()) return false;
+            if (sshToggle.isChecked()) sshToggle.setChecked(false);
             String base = uri.getScheme() + "://" + uri.getEncodedAuthority();
             urlInput.setText(base);
             codeInput.setText(code.trim().toUpperCase(Locale.ROOT));
@@ -173,24 +285,101 @@ public class SetupActivity extends Activity {
         if (connecting) return;
         String raw = urlInput.getText().toString();
         String code = codeInput.getText().toString().replaceAll("\\s+", "").toUpperCase(Locale.ROOT);
+        boolean sshMode = sshToggle != null && sshToggle.isChecked();
+        String sshHost = "";
+        int sshPort = 0;
+        String sshUser = "";
+        String sshPassword = "";
+        String sshKey = "";
+        int sshLocalPort = 0;
         final String base;
-        try {
-            base = ServerConfig.normalizeBaseUrl(raw);
-        } catch (IllegalArgumentException error) {
-            showStatus(error.getMessage(), true);
-            urlInput.requestFocus();
-            return;
+        if (sshMode) {
+            sshHost = sshHostInput.getText().toString().trim();
+            if (sshHost.isEmpty()) {
+                showStatus(getString(R.string.setup_ssh_invalid_host), true);
+                sshHostInput.requestFocus();
+                return;
+            }
+            String portText = sshPortInput.getText().toString().trim();
+            int parsedPort = -1;
+            try {
+                parsedPort = Integer.parseInt(portText);
+            } catch (NumberFormatException ignored) {
+                // Reported below.
+            }
+            if (parsedPort < 1 || parsedPort > 65535) {
+                showStatus(getString(R.string.setup_ssh_invalid_port), true);
+                sshPortInput.requestFocus();
+                return;
+            }
+            sshPort = parsedPort;
+            sshUser = sshUserInput.getText().toString().trim();
+            if (sshUser.isEmpty()) {
+                showStatus(getString(R.string.setup_ssh_invalid_user), true);
+                sshUserInput.requestFocus();
+                return;
+            }
+            sshPassword = sshPasswordInput.getText().toString();
+            sshKey = pendingSshKey == null ? "" : pendingSshKey;
+            if (sshKey.isEmpty() && sshPassword.isEmpty()) {
+                showStatus(getString(R.string.setup_ssh_invalid_credentials), true);
+                sshPasswordInput.requestFocus();
+                return;
+            }
+            sshLocalPort = ServerConfig.DEFAULT_SSH_LOCAL_PORT;
+            try {
+                String candidate = raw.trim();
+                if (candidate.isEmpty()) candidate = "http://127.0.0.1:" + ServerConfig.DEFAULT_SSH_LOCAL_PORT;
+                if (!candidate.matches("(?i)^[a-z][a-z0-9+.-]*://.*")) candidate = "http://" + candidate;
+                int parsedLocal = Uri.parse(candidate).getPort();
+                if (parsedLocal >= 1024 && parsedLocal <= 65535) sshLocalPort = parsedLocal;
+            } catch (Exception ignored) {
+                // Keep the default local forwarding port.
+            }
+            base = "http://127.0.0.1:" + sshLocalPort;
+        } else {
+            try {
+                base = ServerConfig.normalizeBaseUrl(raw);
+            } catch (IllegalArgumentException error) {
+                showStatus(error.getMessage(), true);
+                urlInput.requestFocus();
+                return;
+            }
         }
         if (!code.isEmpty() && code.length() != 8) {
             showStatus("配对码为 8 位字符，请检查后重试（也可以留空稍后在应用内输入）", true);
             codeInput.requestFocus();
             return;
         }
+        final String fSshHost = sshHost;
+        final int fSshPort = sshPort;
+        final String fSshUser = sshUser;
+        final String fSshPassword = sshPassword;
+        final String fSshKey = sshKey;
+        final int fSshLocalPort = sshLocalPort;
+        final boolean fSshMode = sshMode;
+        if (!fSshMode) SshTunnel.stop();
         setConnecting(true);
-        showStatus("正在连接 " + base + " …", false);
+        showStatus(fSshMode ? getString(R.string.setup_ssh_connecting) : "正在连接 " + base + " …", false);
 
         new Thread(() -> {
+            if (fSshMode) {
+                try {
+                    SshTunnel.ensureStarted(getApplicationContext(), fSshHost, fSshPort, fSshUser,
+                            fSshPassword, fSshKey, fSshLocalPort);
+                } catch (Exception error) {
+                    String message = SshTunnel.describeError(error);
+                    runOnUiThread(() -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        setConnecting(false);
+                        showStatus(message, true);
+                    });
+                    return;
+                }
+            }
             ProbeResult result = probe(base);
+            // Keep the tunnel open on success: MainActivity reuses this SSH session right away.
+            if (!result.ok) SshTunnel.stop();
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 setConnecting(false);
@@ -198,9 +387,16 @@ public class SetupActivity extends Activity {
                     showStatus(result.error, true);
                     return;
                 }
+                if (fSshMode) {
+                    ServerConfig.saveSshConfig(this, true, fSshHost, fSshPort, fSshUser,
+                            fSshPassword, fSshKey, fSshLocalPort);
+                } else {
+                    ServerConfig.setSshEnabled(this, false);
+                }
                 ServerConfig.setBaseUrl(this, base);
                 ServerConfig.setPendingPairCode(this, code);
-                String detail = "已连接" + (result.version.isEmpty() ? "" : " · PocketDex v" + result.version);
+                String detail = "已连接" + (result.version.isEmpty() ? "" : " · PocketDex v" + result.version)
+                        + (fSshMode ? "（SSH 通道）" : "");
                 if (!result.appServerConnected) detail += "（Codex app-server 暂未连接，进入应用后可在设置页刷新状态）";
                 showStatus(detail, false);
                 if (fromApp) {

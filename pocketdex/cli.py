@@ -3,10 +3,14 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
+import getpass
 import json
 import logging
+import os
 import sys
 import time
+from pathlib import Path
 from urllib.parse import quote
 
 from . import APP_NAME, VERSION
@@ -68,6 +72,103 @@ def print_pair_targets(base: str, code: str) -> None:
     print(f"一键配对链接: {pair_link(base, code)}")
     print(f"网页配对链接: {base.rstrip('/')}/#/pair?code={code}")
     print("提示: Android 应用点「粘贴」可识别一键配对链接；手机浏览器可直接打开网页配对链接。")
+
+
+SSH_KEY_COMMENT = "pocketdex-android"
+
+
+def format_ttl(ttl: float) -> str:
+    seconds = max(0, int(ttl))
+    if seconds >= 60 and seconds % 60 == 0:
+        return f"{seconds // 60} 分钟"
+    if seconds >= 60:
+        return f"{seconds // 60} 分 {seconds % 60} 秒"
+    return f"{seconds} 秒"
+
+
+def parse_gateway(value: str) -> tuple[str, int]:
+    """Parses an SSH gateway given as host:port (IPv6 as [addr]:port; bare host uses port 22)."""
+    text = (value or "").strip()
+    if not text:
+        raise ValueError("SSH 网关地址不能为空，例如 --gateway 192.144.128.48:33167")
+    if text.startswith("["):
+        host, _sep, rest = text[1:].partition("]")
+        port = int(rest[1:]) if rest.startswith(":") else 22
+    elif text.count(":") == 1:
+        host, port_text = text.rsplit(":", 1)
+        port = int(port_text)
+    else:
+        host, port = text, 22
+    host = host.strip()
+    if not host or not (0 < port < 65536):
+        raise ValueError("SSH 网关地址应形如 host:port，端口范围 1-65535")
+    return host, port
+
+
+def load_or_create_ssh_key(state_dir: Path) -> tuple[bytes, str]:
+    """Returns (PEM private key, OpenSSH public key line) for the app's tunnel key."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    ssh_dir = Path(state_dir) / "ssh"
+    key_path = ssh_dir / "id_ecdsa"
+    if key_path.exists():
+        pem = key_path.read_bytes()
+        key = serialization.load_pem_private_key(pem, password=None)
+    else:
+        ssh_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            os.chmod(ssh_dir, 0o700)
+        except OSError:
+            pass
+        key = ec.generate_private_key(ec.SECP256R1())
+        pem = key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.TraditionalOpenSSL,
+            serialization.NoEncryption(),
+        )
+        fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(pem)
+    public = key.public_key().public_bytes(serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH).decode("ascii")
+    return pem, f"{public} {SSH_KEY_COMMENT}"
+
+
+def ssh_authorized_key_line(public_line: str, server_port: int) -> str:
+    key_part = " ".join(public_line.split()[:2])
+    options = f'restrict,port-forwarding,permitopen="127.0.0.1:{int(server_port)}",command="/bin/false"'
+    return f"{options} {key_part} {SSH_KEY_COMMENT}"
+
+
+def ensure_authorized_key(public_line: str, server_port: int, authorized_keys: Path | None = None) -> bool:
+    """Appends the restricted tunnel key to authorized_keys if missing. True when added."""
+    path = Path(authorized_keys) if authorized_keys else Path.home() / ".ssh" / "authorized_keys"
+    blob = public_line.split()[1]
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    if blob in text:
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        os.chmod(path.parent, 0o700)
+    except OSError:
+        pass
+    separator = "" if (not text or text.endswith("\n")) else "\n"
+    path.write_text(text + separator + ssh_authorized_key_line(public_line, server_port) + "\n", encoding="utf-8")
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return True
+
+
+def ssh_pair_link(host: str, port: int, user: str, local_port: int, code: str, pem: bytes) -> str:
+    key_b64 = base64.urlsafe_b64encode(pem).decode("ascii").rstrip("=")
+    base = f"http://127.0.0.1:{int(local_port)}"
+    return (
+        f"pocketdex://pair?url={quote(base, safe='')}&code={quote(code, safe='')}"
+        f"&ssh_host={quote(host, safe='')}&ssh_port={int(port)}"
+        f"&ssh_user={quote(user, safe='')}&ssh_key={key_b64}"
+    )
 
 
 def build_runtime(config: Config):
@@ -137,12 +238,7 @@ def cmd_pair(args) -> int:
     code = result["code"]
     base = (args.url or config.public_url or "").rstrip("/")
     ttl = int(result["ttl"])
-    if ttl >= 60 and ttl % 60 == 0:
-        ttl_text = f"{ttl // 60} 分钟"
-    elif ttl >= 60:
-        ttl_text = f"{ttl // 60} 分 {ttl % 60} 秒"
-    else:
-        ttl_text = f"{ttl} 秒"
+    ttl_text = format_ttl(ttl)
     print(f"配对码: {code}")
     print(f"有效期: {ttl_text}，一次性使用")
     print(f"服务器: {snapshot.get('server_name') or ''}")
@@ -158,6 +254,36 @@ def cmd_pair(args) -> int:
     print("提示: 服务当前仅监听 127.0.0.1，手机无法直接连接。")
     print("      让手机直连：在 config.toml 设置 host = \"0.0.0.0\"（或运行 ./scripts/install.sh --lan）后重启服务；")
     print("      也可以用 --url http://<服务器IP或域名>:8790 生成配对链接。")
+    return 0
+
+
+def cmd_ssh_pair(args) -> int:
+    config = load_config(args.config, state_dir=args.state)
+    host, port = parse_gateway(args.gateway)
+    ssh_user = (args.ssh_user or getpass.getuser()).strip()
+    if not ssh_user:
+        raise ValueError("SSH 用户名不能为空")
+    local_port = int(args.local_port)
+    if not (1024 <= local_port <= 65535):
+        raise ValueError("手机本地端口应在 1024-65535 之间")
+    pem, public_line = load_or_create_ssh_key(config.state)
+    authorized_keys = Path(args.authorized_keys).expanduser() if args.authorized_keys else None
+    added = ensure_authorized_key(public_line, config.port, authorized_keys)
+    store = Store(config.state)
+    result = create_pair_code(store, ttl=args.ttl, note=args.note or "ssh")
+    code = result["code"]
+    link = ssh_pair_link(host, port, ssh_user, local_port, code, pem)
+    print(f"配对码: {code}")
+    print(f"有效期: {format_ttl(result['ttl'])}，一次性使用")
+    print(f"SSH 网关: {host}:{port}（用户 {ssh_user}）")
+    if added:
+        print(f"已添加受限 SSH 公钥到 authorized_keys（仅允许转发到 127.0.0.1:{config.port}，不能登录 shell）。")
+    else:
+        print("authorized_keys 中已有该受限 SSH 公钥。")
+    print("一键配对链接（含 SSH 通道配置；复制到手机剪贴板，在 PocketDex Android 应用配置页点「粘贴」）：")
+    print(link)
+    print("说明: 手机需能访问该 SSH 网关（例如同一校园网）；链接内含仅可转发到 PocketDex 端口的专用密钥，请勿公开分享。")
+    print("      需要 PocketDex Android v0.4.0 及以上。")
     return 0
 
 
@@ -238,6 +364,19 @@ def build_parser() -> argparse.ArgumentParser:
     pair.add_argument("--url", default=None, help="PWA 对外地址，用于打印配对链接")
     pair.add_argument("--note", default="", help="备注")
     pair.set_defaults(func=cmd_pair)
+
+    ssh_pair = sub.add_parser(
+        "ssh-pair",
+        parents=[common],
+        help="生成经 SSH 网关连接的一键配对链接（服务器在校园网、内网或跳板机后）",
+    )
+    ssh_pair.add_argument("--gateway", required=True, metavar="HOST:PORT", help="手机可访问的 SSH 网关地址，如 192.144.128.48:33167")
+    ssh_pair.add_argument("--ssh-user", default=None, help="SSH 登录用户名（默认当前用户）")
+    ssh_pair.add_argument("--local-port", type=int, default=18790, help="手机端本地转发端口（默认 18790）")
+    ssh_pair.add_argument("--authorized-keys", default=None, help="authorized_keys 路径（默认 ~/.ssh/authorized_keys）")
+    ssh_pair.add_argument("--ttl", type=float, default=600, help="配对码有效期秒数（默认 600，最大 1800）")
+    ssh_pair.add_argument("--note", default="", help="备注")
+    ssh_pair.set_defaults(func=cmd_ssh_pair)
 
     devices = sub.add_parser("devices", parents=[common], help="查看或撤销已配对设备")
     devices.add_argument("--revoke", default=None, metavar="DEVICE_ID", help="撤销指定设备")
