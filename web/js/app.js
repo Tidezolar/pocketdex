@@ -85,8 +85,26 @@ function renderRoute() {
   }
 }
 
+function setupServiceWorkerUpdates() {
+  if (!('serviceWorker' in navigator)) return;
+  const hadController = !!navigator.serviceWorker.controller;
+  let handled = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || handled) return;
+    handled = true;
+    const route = parseRoute();
+    if (route.path === 'chat' || route.path === 'new') {
+      // 正在对话时避免刷新丢掉输入；提示用户下次打开生效。
+      toast('应用已更新，重新打开后生效', 'info', 4000);
+      return;
+    }
+    window.location.reload();
+  });
+}
+
 function boot() {
   initTheme();
+  setupServiceWorkerUpdates();
   registerServiceWorker();
   window.addEventListener('hashchange', renderRoute);
   window.addEventListener('pocketdex:visible', () => { if (socket) socket.kick(); });

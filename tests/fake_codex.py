@@ -326,6 +326,13 @@ class FakeCodex:
                 raise FakeRpcError(-32600, "thread not found")
             return {}
 
+        if method == "thread/delete":
+            thread_id = params.get("threadId")
+            if thread_id not in self.threads:
+                raise FakeRpcError(-32600, f"thread not found: {thread_id}")
+            del self.threads[thread_id]
+            return {}
+
         if method == "thread/resume":
             thread = self.threads.get(params.get("threadId"))
             if thread is None:

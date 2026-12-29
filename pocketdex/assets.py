@@ -42,9 +42,9 @@ def sniff_image(data: bytes) -> tuple[str, str] | None:
 def safe_display_name(raw, fallback: str = "file") -> str:
     """Keep a short, harmless filename for display and workspace copies."""
     value = str(raw or "").replace("\\", "/").split("/")[-1]
-    value = re.sub(r"[\x00-\x1f\x7f]", "", value).strip().strip(".")
+    value = re.sub(r"[\x00-\x1f\x7f]", "", value).strip().rstrip(". ")
     value = re.sub(r"\s+", " ", value)
-    if not value:
+    if not value or value in (".", ".."):
         value = fallback
     if len(value) > 80:
         stem, ext = os.path.splitext(value)
@@ -78,10 +78,11 @@ class AssetStore:
         self.store = store
         self.max_bytes = int(max_bytes)
         self._home = Path.home().resolve()
+        self._paths: dict[str, Path] = {}
 
     # -- secret ----------------------------------------------------------
     def _secret(self) -> str:
-        return self.store.snapshot()["secret"]
+        return self.store.peek()["secret"]
 
     # -- uploads ---------------------------------------------------------
     def save_bytes(self, data: bytes, filename: str | None = None) -> dict:
@@ -110,6 +111,9 @@ class AssetStore:
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(tmp, target)
+            self._paths[asset_id] = target
+            if len(self._paths) > 2048:
+                self._paths.pop(next(iter(self._paths)))
         finally:
             try:
                 if tmp.exists():
@@ -124,8 +128,14 @@ class AssetStore:
     def asset_path(self, asset_id: str) -> Path | None:
         if not ASSET_ID_RE.match(asset_id or ""):
             return None
+        cached = self._paths.get(asset_id)
+        if cached is not None:
+            if cached.is_file():
+                return cached
+            self._paths.pop(asset_id, None)
         for candidate in self.dir.glob(f"{asset_id}.*"):
             if candidate.is_file() and not candidate.name.startswith("."):
+                self._paths[asset_id] = candidate
                 return candidate
         return None
 

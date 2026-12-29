@@ -110,6 +110,7 @@ export const api = {
   sendMessage: (id, payload) => request('POST', `/api/threads/${encodeURIComponent(id)}/messages`, { body: payload, timeout: 60000 }),
   interrupt: (id) => request('POST', `/api/threads/${encodeURIComponent(id)}/interrupt`, { body: {} }),
   rename: (id, name) => request('POST', `/api/threads/${encodeURIComponent(id)}/rename`, { body: { name } }),
+  deleteThread: (id) => request('DELETE', `/api/threads/${encodeURIComponent(id)}`),
   review: (id) => request('POST', `/api/threads/${encodeURIComponent(id)}/review`, { body: {}, timeout: 60000 }),
   compact: (id) => request('POST', `/api/threads/${encodeURIComponent(id)}/compact`, { body: {}, timeout: 60000 }),
 

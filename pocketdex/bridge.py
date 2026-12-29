@@ -36,6 +36,8 @@ MAX_SKILLS_PER_MESSAGE = 4
 MAX_SEARCH_RESULTS = 30
 MAX_SKILLS_CACHE = 120.0
 MAX_MODELS_CACHE = 300.0
+CATALOG_TTL = 1.5
+MAX_RECENT_THREADS = 10
 MODEL_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,100}$")
 EFFORT_RE = re.compile(r"^[a-z][a-z0-9_-]{0,24}$")
 UPLOAD_REF_DIR = ".pocketdex/uploads"
@@ -150,6 +152,8 @@ class Bridge:
         self._notified_memory: set[str] = set()
         self._skills_cache: dict[str, tuple[float, dict]] = {}
         self._models_cache: tuple[float, dict] | None = None
+        self._catalog_cache: tuple[float, list[dict]] | None = None
+        self._catalog_lock = asyncio.Lock()
         self._started_at = time.time()
         self._closed = False
 
@@ -190,6 +194,9 @@ class Bridge:
             self._thread_locks[key] = lock
         return lock
 
+    def _invalidate_catalog(self) -> None:
+        self._catalog_cache = None
+
     async def _call(self, method: str, params: dict, timeout: float = 30.0):
         try:
             return await self.client.call(method, params, timeout=timeout)
@@ -200,7 +207,21 @@ class Bridge:
         except AppServerError:
             raise BridgeError("Codex app-server 请求失败或超时", 504, "app_server_timeout")
 
-    async def _catalog_raw(self) -> list[dict]:
+    async def _catalog_raw(self, force: bool = False) -> list[dict]:
+        if not force:
+            cached = self._catalog_cache
+            if cached is not None and time.monotonic() - cached[0] < CATALOG_TTL:
+                return cached[1]
+        async with self._catalog_lock:
+            if not force:
+                cached = self._catalog_cache
+                if cached is not None and time.monotonic() - cached[0] < CATALOG_TTL:
+                    return cached[1]
+            rows = await self._fetch_catalog()
+            self._catalog_cache = (time.monotonic(), rows)
+            return rows
+
+    async def _fetch_catalog(self) -> list[dict]:
         rows: list[dict] = []
         cursor = None
         seen_cursors: set[str] = set()
@@ -267,6 +288,7 @@ class Bridge:
 
     # -- app-server events ----------------------------------------------
     def on_app_state(self, connected: bool, error: str) -> None:
+        self._invalidate_catalog()
         self._publish({
             "type": "connection",
             "app_server_connected": bool(connected),
@@ -281,6 +303,7 @@ class Bridge:
 
     def _handle_notification(self, method: str, params: dict) -> None:
         if method == "turn/started":
+            self._invalidate_catalog()
             tid = params.get("threadId")
             turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
             if tid and turn.get("id"):
@@ -309,6 +332,7 @@ class Bridge:
             self._publish({"type": "item.delta", "kind": "command_output", "thread_id": params.get("threadId"),
                            "turn_id": params.get("turnId"), "item_id": params.get("itemId"), "delta": delta})
         elif method == "turn/completed":
+            self._invalidate_catalog()
             tid = params.get("threadId")
             turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
             self._active_turns.pop(tid, None)
@@ -316,6 +340,7 @@ class Bridge:
             self._publish({"type": "turn.completed", "thread_id": tid, "turn": normalized})
             asyncio.create_task(self._notify_terminal(tid, turn))
         elif method == "thread/status/changed":
+            self._invalidate_catalog()
             tid = params.get("threadId")
             status = params.get("status") if isinstance(params.get("status"), dict) else {}
             kind = status.get("type") or "unknown"
@@ -324,6 +349,7 @@ class Bridge:
             self._publish({"type": "thread.status", "thread_id": tid, "status": kind,
                            "active_flags": status.get("activeFlags") or []})
         elif method == "thread/name/updated":
+            self._invalidate_catalog()
             self._publish({"type": "thread.name", "thread_id": params.get("threadId"),
                            "name": params.get("threadName") or ""})
         elif method == "turn/plan/updated":
@@ -337,10 +363,12 @@ class Bridge:
                            "turn_id": params.get("turnId"), "message": message or "",
                            "will_retry": bool(params.get("willRetry"))})
         elif method == "thread/started":
+            self._invalidate_catalog()
             thread = params.get("thread") if isinstance(params.get("thread"), dict) else {}
             if thread.get("id"):
                 self._publish({"type": "thread.updated", "thread": thread_summary(thread)})
         elif method in ("thread/archived", "thread/deleted"):
+            self._invalidate_catalog()
             self._publish({"type": "thread.removed", "thread_id": params.get("threadId")})
         elif method == "serverRequest/resolved":
             # The server resolved a request without us (another client answered,
@@ -420,14 +448,37 @@ class Bridge:
         return {"ok": True, "id": approval_id, "decision": decision}
 
     # -- projects & directories -----------------------------------------
+    def _hidden_project_paths(self, data: dict | None = None) -> set[str]:
+        data = data if data is not None else self.store.peek()
+        hidden: set[str] = set()
+        for value in data.get("hidden_projects", []):
+            if not isinstance(value, str) or not value.strip():
+                continue
+            resolved = optional_directory(value)
+            hidden.add(resolved or value.strip())
+        return hidden
+
     async def get_projects(self) -> dict:
         rows = await self._catalog_raw()
+        hidden = self._hidden_project_paths()
         registered: list[str] = []
-        for value in self.store.snapshot().get("projects", []):
+        for value in self.store.peek().get("projects", []):
             resolved = optional_directory(value)
-            if resolved:
+            if resolved and resolved not in hidden and resolved not in registered:
                 registered.append(resolved)
         projects: dict[str, dict] = {}
+        recent: list[dict] = []
+        cwd_cache: dict[str, str | None] = {}
+
+        def valid_cwd(raw) -> str | None:
+            key = raw if isinstance(raw, str) else ""
+            if key in cwd_cache:
+                return cwd_cache[key]
+            resolved = optional_directory(raw) if key else None
+            if resolved in hidden:
+                resolved = None
+            cwd_cache[key] = resolved
+            return resolved
 
         def ensure(path: str) -> dict:
             project = projects.get(path)
@@ -449,13 +500,20 @@ class Bridge:
         for path in registered:
             ensure(path)
         for row in rows:
-            cwd = optional_directory(row.get("cwd"))
+            cwd = valid_cwd(row.get("cwd"))
             if not cwd:
                 continue
             project = ensure(cwd)
             summary = thread_summary(row)
+            if row.get("id") in self._active_turns and not summary["active"]:
+                summary["active"] = True
+                summary["status"] = "active"
+            if summary["cwd"] != cwd:
+                summary["cwd"] = cwd
+                summary["project"] = Path(cwd).name or cwd
+            recent.append(summary)
             project["thread_count"] += 1
-            if summary["active"] or row.get("id") in self._active_turns:
+            if summary["active"]:
                 project["active_count"] += 1
             updated = row.get("recencyAt") or row.get("updatedAt") or 0
             if updated >= (project["updated_at"] or 0):
@@ -464,19 +522,30 @@ class Bridge:
                 project["last_preview"] = summary["preview"]
                 project["last_thread_id"] = row.get("id") or ""
         ordered = sorted(projects.values(), key=lambda item: (item["updated_at"] or 0, item["name"]), reverse=True)
-        return {"projects": ordered}
+        recent.sort(key=lambda item: (item.get("recency_at") or item.get("updated_at") or 0), reverse=True)
+        return {"projects": ordered, "threads": recent[:MAX_RECENT_THREADS]}
 
     async def get_threads(self, cwd: str | None = None, limit: int = 200) -> dict:
         rows = await self._catalog_raw()
         target = str(safe_directory(cwd)) if cwd else None
+        cwd_cache: dict[str, str | None] = {}
         items = []
         for row in rows:
-            cwd_value = optional_directory(row.get("cwd"))
+            raw_cwd = row.get("cwd")
+            key = raw_cwd if isinstance(raw_cwd, str) else ""
+            if key in cwd_cache:
+                cwd_value = cwd_cache[key]
+            else:
+                cwd_value = optional_directory(raw_cwd) if key else None
+                cwd_cache[key] = cwd_value
             if cwd_value is None:
                 continue
             if target is not None and cwd_value != target:
                 continue
             summary = thread_summary(row)
+            if summary["cwd"] != cwd_value:
+                summary["cwd"] = cwd_value
+                summary["project"] = Path(cwd_value).name or cwd_value
             if row.get("id") in self._active_turns and not summary["active"]:
                 summary["active"] = True
                 summary["status"] = "active"
@@ -488,31 +557,40 @@ class Bridge:
     def browse_dirs(self, raw_path: str | None = None) -> dict:
         home = Path.home().resolve()
         path = safe_directory(raw_path) if raw_path else home
-        children = []
+        names = []
         try:
-            entries = sorted(path.iterdir(), key=lambda item: item.name.casefold())
+            with os.scandir(path) as iterator:
+                for entry in iterator:
+                    if entry.name.startswith("."):
+                        continue
+                    names.append(entry.name)
         except OSError:
             raise BridgeError("无法读取该目录", 400, "invalid_path")
-        for child in entries:
-            if child.name.startswith("."):
-                continue
+        names.sort(key=str.casefold)
+        children: list[dict] = []
+        truncated = False
+        uid = os.getuid() if hasattr(os, "getuid") else None
+        for name in names:
+            child = path / name
             try:
                 resolved = child.resolve(strict=True)
                 if not resolved.is_dir():
                     continue
                 resolved.relative_to(home)
-                if hasattr(os, "getuid") and resolved.stat().st_uid != os.getuid():
+                if uid is not None and resolved.stat().st_uid != uid:
                     continue
             except (OSError, ValueError, RuntimeError):
                 continue
-            children.append({"name": child.name, "path": str(resolved)})
-        truncated = len(children) > 200
+            if len(children) >= 200:
+                truncated = True
+                break
+            children.append({"name": name, "path": str(resolved)})
         return {
             "path": str(path),
             "name": path.name or str(path),
             "parent": str(path.parent) if path != home else None,
             "is_home": path == home,
-            "dirs": children[:200],
+            "dirs": children,
             "truncated": truncated,
         }
 
@@ -796,6 +874,7 @@ class Bridge:
             turn_id = turn.get("id") if isinstance(turn, dict) else None
             if turn_id:
                 self._active_turns[tid] = turn_id
+            self._invalidate_catalog()
             return {"action": "started", "thread_id": tid, "turn_id": turn_id}
 
     async def compact_thread(self, tid: str) -> dict:
@@ -810,24 +889,38 @@ class Bridge:
             if (status.get("type") or "") == "notLoaded":
                 await self._call("thread/resume", {"threadId": tid, "excludeTurns": True}, timeout=30)
             await self._call("thread/compact/start", {"threadId": tid}, timeout=30)
+            self._invalidate_catalog()
             return {"ok": True, "thread_id": tid}
 
     def add_project(self, raw_path: str) -> dict:
         resolved = str(safe_directory(raw_path))
+        raw_value = str(raw_path or "").strip()
 
         def mutate(data):
             projects = data.setdefault("projects", [])
             if resolved not in projects:
                 projects.append(resolved)
+            hidden = data.setdefault("hidden_projects", [])
+            hidden[:] = [item for item in hidden if item not in (resolved, raw_value)]
 
         self.store.mutate(mutate)
         return {"path": resolved, "name": Path(resolved).name or resolved}
 
     def remove_project(self, raw_path: str) -> dict:
         value = str(raw_path or "").strip()
+        if not value:
+            return {"ok": True}
+        resolved = optional_directory(value)
+        targets = {item for item in (value, resolved) if item}
 
         def mutate(data):
-            data["projects"] = [item for item in data.get("projects", []) if item != value]
+            data["projects"] = [item for item in data.get("projects", []) if item not in targets]
+            if resolved:
+                hidden = data.setdefault("hidden_projects", [])
+                if resolved not in hidden:
+                    hidden.append(resolved)
+                # Keep the list bounded if users add/remove many folders.
+                del hidden[:-100]
 
         self.store.mutate(mutate)
         return {"ok": True}
@@ -912,10 +1005,45 @@ class Bridge:
         raise BridgeError("未找到该步骤", 404, "item_not_found")
 
     @staticmethod
-    def _ensure_git_exclude(cwd: Path) -> None:
+    def _git_dir(cwd: Path) -> Path | None:
+        """Return the real git directory, supporting worktrees/submodules (.git file)."""
+        marker = cwd / ".git"
+        try:
+            if marker.is_dir():
+                return marker
+            if marker.is_file():
+                text = marker.read_text(encoding="utf-8", errors="ignore").strip()
+                if not text.startswith("gitdir:"):
+                    return None
+                raw = text[len("gitdir:"):].strip()
+                if not raw:
+                    return None
+                candidate = Path(raw)
+                if not candidate.is_absolute():
+                    candidate = cwd / candidate
+                candidate = candidate.resolve(strict=True)
+                if not candidate.is_dir():
+                    return None
+                # Linked worktrees point at <common>/worktrees/<name>; exclude
+                # lives in the common git dir (commondir file points back).
+                commondir = candidate / "commondir"
+                if commondir.is_file():
+                    common = Path(commondir.read_text(encoding="utf-8", errors="ignore").strip())
+                    if not common.is_absolute():
+                        common = candidate / common
+                    common = common.resolve(strict=True)
+                    if common.is_dir():
+                        return common
+                return candidate
+        except (OSError, RuntimeError, ValueError):
+            return None
+        return None
+
+    @classmethod
+    def _ensure_git_exclude(cls, cwd: Path) -> None:
         """Keep uploaded copies out of local git status without editing .gitignore."""
-        git_dir = cwd / ".git"
-        if not git_dir.is_dir():
+        git_dir = cls._git_dir(cwd)
+        if git_dir is None:
             return
         exclude = git_dir / "info" / "exclude"
         try:
@@ -1066,6 +1194,7 @@ class Bridge:
                 turn_id = ((turn or {}).get("turn") or {}).get("id") if isinstance(turn, dict) else None
                 if turn_id:
                     self._active_turns[new_tid] = turn_id
+                self._invalidate_catalog()
                 title = self._derive_title(title_source)
                 if title:
                     asyncio.create_task(self._auto_name(new_tid, title))
@@ -1101,6 +1230,7 @@ class Bridge:
                         raise BridgeError("补充要求未被接受（任务可能刚刚结束），请重试", 409, "steer_failed")
                     raise
                 self._active_turns[tid] = active_turn_id
+                self._invalidate_catalog()
                 return {"action": "steered", "thread_id": tid, "turn_id": active_turn_id}
             if status_kind == "active":
                 raise BridgeError("任务运行中但暂时无法确认当前轮次，请稍后重试", 409, "active_unknown")
@@ -1115,6 +1245,7 @@ class Bridge:
             turn_id = ((turn or {}).get("turn") or {}).get("id") if isinstance(turn, dict) else None
             if turn_id:
                 self._active_turns[tid] = turn_id
+            self._invalidate_catalog()
             return {"action": "started", "thread_id": tid, "turn_id": turn_id}
 
     async def interrupt(self, tid: str) -> dict:
@@ -1142,8 +1273,24 @@ class Bridge:
         if not value:
             raise BridgeError("名称不能为空", 400, "empty_name")
         await self._call("thread/name/set", {"threadId": tid, "name": value}, timeout=20)
+        self._invalidate_catalog()
         self._publish({"type": "thread.name", "thread_id": tid, "name": value})
         return {"ok": True, "name": value}
+
+    async def delete_thread(self, tid: str) -> dict:
+        tid = validate_thread_id(tid)
+        async with self._lock_for(tid):
+            try:
+                await self._call("thread/delete", {"threadId": tid}, timeout=30)
+            except BridgeError as error:
+                if error.code == "app_server_rejected":
+                    raise BridgeError("未找到该对话（可能已删除）", 404, "thread_not_found")
+                raise
+            self._active_turns.pop(tid, None)
+            self._approvals.pop(tid, None)
+            self._invalidate_catalog()
+            self._publish({"type": "thread.removed", "thread_id": tid})
+            return {"ok": True, "thread_id": tid}
 
     @staticmethod
     def _derive_title(text: str) -> str:
@@ -1153,6 +1300,7 @@ class Bridge:
     async def _auto_name(self, tid: str, title: str) -> None:
         try:
             await self.client.call("thread/name/set", {"threadId": tid, "name": title}, timeout=15)
+            self._invalidate_catalog()
             self._publish({"type": "thread.name", "thread_id": tid, "name": title})
         except Exception:  # noqa: BLE001 - naming failure never blocks the turn
             pass
@@ -1234,7 +1382,7 @@ class Bridge:
 
     async def _baseline_terminal_turns(self) -> None:
         try:
-            rows = await self._catalog_raw()
+            rows = await self._catalog_raw(force=True)
         except BridgeError:
             return
         keys: list[str] = []
@@ -1278,7 +1426,7 @@ class Bridge:
 
     async def _poll_once(self) -> None:
         try:
-            rows = await self._catalog_raw()
+            rows = await self._catalog_raw(force=True)
         except BridgeError:
             return
         for row in rows:

@@ -97,7 +97,7 @@ def verify_token(store, token: str) -> dict | None:
     if parsed is None:
         return None
     device_id, secret = parsed
-    data = store.snapshot()
+    data = store.peek()
     for device in data.get("devices", []):
         if device.get("id") != device_id or device.get("revoked_at"):
             continue
@@ -155,7 +155,7 @@ class AuthManager:
             pass
 
     def list_devices(self) -> list[dict]:
-        data = self.store.snapshot()
+        data = self.store.peek()
         return [
             {
                 "id": device.get("id"),

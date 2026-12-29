@@ -11,10 +11,25 @@ function ensureConfigured() {
   // marked 12: options are passed per call; nothing global needed.
 }
 
+// CommonMark requires a closing ** preceded by punctuation to be followed by
+// whitespace/punctuation. Chinese replies often write **注意：**不要…, which
+// would otherwise show literal asterisks. Move the trailing punctuation out of
+// the bold span (rendered text stays identical) while skipping code spans.
+const CJK_TRAILING_PUNCT = '：，。！？；、）】」』》〉…—';
+const BOLD_CJK_END = new RegExp(`\\*\\*((?:(?!\\*\\*)[^\\n])+?)([${CJK_TRAILING_PUNCT}])\\*\\*(?=[^\\s*])`, 'g');
+
+export function normalizeCjkEmphasis(raw) {
+  const parts = String(raw ?? '').split(/(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`)/g);
+  for (let i = 0; i < parts.length; i += 2) {
+    parts[i] = parts[i].replace(BOLD_CJK_END, '**$1**$2');
+  }
+  return parts.join('');
+}
+
 export function renderMarkdown(text) {
-  const raw = String(text ?? '');
+  const raw = normalizeCjkEmphasis(text);
   ensureConfigured();
-  if (!window.marked || !window.DOMPurify) return `<pre class="md-raw">${esc(raw)}</pre>`;
+  if (!window.marked || !window.DOMPurify) return `<pre class="md-raw">${esc(String(text ?? ''))}</pre>`;
   let html;
   try {
     html = window.marked.parse(raw, { gfm: true, breaks: true, async: false });

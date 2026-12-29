@@ -144,13 +144,29 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(by_path[str(self.home / "plain-dir")]["thread_count"], 0)
         self.assertEqual(self.store.snapshot()["projects"], [str(self.project_a), str(self.home / "plain-dir")])
 
-        # Removing a registration keeps a discovered project visible but unregistered.
+        # Recent conversations are returned alongside projects, excluding invalid dirs.
+        self.assertEqual([item["id"] for item in result["threads"]],
+                         ["thr_beta_1", "thr_beta_active", "thr_alpha_2", "thr_alpha_1"])
+        self.assertEqual(result["threads"][1]["status"], "active")
+
+        # Removing a project hides it (and its threads) from the home payload…
         self.bridge.remove_project(str(self.project_a))
         self.bridge.remove_project(str(self.home / "plain-dir"))
         result = await self.bridge.get_projects()
         by_path = {item["path"]: item for item in result["projects"]}
         self.assertNotIn(str(self.home / "plain-dir"), by_path)
-        self.assertFalse(by_path[str(self.project_a)]["registered"])
+        self.assertNotIn(str(self.project_a), by_path)
+        self.assertEqual([item["id"] for item in result["threads"]],
+                         ["thr_beta_1", "thr_beta_active"])
+        # …while the project's thread list stays reachable by direct path.
+        alpha_threads = await self.bridge.get_threads(cwd=str(self.project_a))
+        self.assertEqual({item["id"] for item in alpha_threads["threads"]},
+                         {"thr_alpha_1", "thr_alpha_2"})
+        # Adding it back restores visibility.
+        self.bridge.add_project(str(self.project_a))
+        result = await self.bridge.get_projects()
+        by_path = {item["path"]: item for item in result["projects"]}
+        self.assertTrue(by_path[str(self.project_a)]["registered"])
 
     async def test_safe_directory_validation(self):
         with self.assertRaises(BridgeError) as ctx:

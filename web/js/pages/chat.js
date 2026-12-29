@@ -3,7 +3,7 @@
 import { api } from '../api.js';
 import {
   esc, icon, toast, openSheet, openTextPrompt, openLightbox, copyText,
-  clockTime,
+  confirmSheet,
 } from '../ui.js';
 import { renderMarkdown, enhanceMarkdown } from '../markdown.js';
 import { navigate, chatUrl, projectUrl } from '../router.js';
@@ -53,6 +53,7 @@ export function ChatPage({ root, params, ctx }) {
   let running = false;
   let activeTurnId = null;
   let lastTurnStatus = null;
+  let deleting = false;
   let blocks = [];
   const blockMap = new Map();
   const blockEls = new Map();
@@ -303,9 +304,21 @@ export function ChatPage({ root, params, ctx }) {
     return parts.join('') || '<div class="reasoning-draft">…</div>';
   }
 
-  function assistantMdHtml(block) {
-    const text = block.streaming ? (block.streamText ?? block.text ?? '') : (block.text || '');
-    return renderMarkdown(text) + (block.streaming ? '<span class="stream-cursor"></span>' : '');
+  function renderAssistantBody(md, block) {
+    if (!md) return;
+    if (block.streaming) {
+      // 流式输出期间只更新纯文本，避免每个增量都重跑 Markdown/高亮解析；
+      // 完成后由 fillBlock 统一渲染一次 Markdown。
+      md.classList.add('streaming-md');
+      md.textContent = block.streamText ?? block.text ?? '';
+      const cursor = document.createElement('span');
+      cursor.className = 'stream-cursor';
+      md.appendChild(cursor);
+      return;
+    }
+    md.classList.remove('streaming-md');
+    md.innerHTML = renderMarkdown(block.text || '');
+    enhanceMarkdown(md, { basePath: currentBasePath() });
   }
 
   function detailsBodyHtml(block) {
@@ -520,10 +533,7 @@ export function ChatPage({ root, params, ctx }) {
     });
     if (block.type === 'assistant') {
       const md = el.querySelector('.md');
-      if (md) {
-        md.innerHTML = assistantMdHtml(block);
-        enhanceMarkdown(md, { basePath: currentBasePath() });
-      }
+      if (md) renderAssistantBody(md, block);
       const copyBtn = el.querySelector('[data-copy]');
       if (copyBtn) {
         copyBtn.addEventListener('click', async () => {
@@ -728,10 +738,7 @@ export function ChatPage({ root, params, ctx }) {
     if (!el) return;
     if (block.type === 'assistant') {
       const md = el.querySelector('.md');
-      if (md) {
-        md.innerHTML = assistantMdHtml(block);
-        enhanceMarkdown(md, { basePath: currentBasePath() });
-      }
+      if (md) renderAssistantBody(md, block);
     } else if (block.type === 'reasoning') {
       refreshReasoningBlock(block);
     } else if (block.type === 'command') {
@@ -990,12 +997,9 @@ export function ChatPage({ root, params, ctx }) {
     } else if (event.kind === 'command_output') {
       if (!block) return;
       block.output = (block.output || '') + (event.delta || '');
-      const el = blockEls.get(id);
-      const out = el && el.querySelector('.cmd-out');
-      if (out) out.textContent = block.output;
+      // 输出拼接由 scheduleStreamUpdate 合批更新到 DOM，避免每个字节触发重排。
       scheduleStreamUpdate(block);
     }
-    maybeAutoScroll();
   }
 
   function finalizeStreamingBlocks() {
@@ -1029,6 +1033,11 @@ export function ChatPage({ root, params, ctx }) {
         appServerConnected = !!event.app_server_connected;
         updateBanner();
         if (appServerConnected) refreshThreadQuietly();
+        break;
+      case 'thread.removed':
+        if (tid !== threadId || deleting) break;
+        toast('该对话已被删除', 'info');
+        navigate((thread && thread.cwd) || cwd ? projectUrl((thread && thread.cwd) || cwd) : '/', { replace: true });
         break;
       case 'thread.status':
         if (tid !== threadId) break;
@@ -1070,6 +1079,7 @@ export function ChatPage({ root, params, ctx }) {
         break;
       case 'turn.completed': {
         if (tid !== threadId) break;
+        const wasNearBottom = isNearBottom();
         running = false;
         activeTurnId = null;
         const turn = event.turn || {};
@@ -1082,6 +1092,8 @@ export function ChatPage({ root, params, ctx }) {
         finalizeStreamingBlocks();
         lastTurnStatus = turn.status || null;
         ensureTurnMarker(turn);
+        // 完成时 Markdown 重新渲染可能改变高度，仍停留在底部，避免被“甩”到中间。
+        if (wasNearBottom) scrollToBottom();
         if (approvalSheet && approvalId) { try { approvalSheet.close(); } catch { /* ignore */ } approvalSheet = null; approvalId = null; }
         updateHeader();
         refreshThreadQuietly();
@@ -1187,6 +1199,7 @@ export function ChatPage({ root, params, ctx }) {
   }
 
   async function addFiles(fileList) {
+    const pending = [];
     for (const file of Array.from(fileList || [])) {
       if (!file || !file.size) { toast('不能添加空文件', 'error'); continue; }
       if (file.size > MAX_UPLOAD_BYTES) { toast(`文件超过 10MB 限制：${file.name || '文件'}`, 'error'); continue; }
@@ -1207,8 +1220,12 @@ export function ChatPage({ root, params, ctx }) {
         error: null,
       };
       attachments.push(item);
-      renderAttachments();
-      updateComposer();
+      pending.push({ item, file });
+    }
+    if (!pending.length) return;
+    renderAttachments();
+    updateComposer();
+    await Promise.all(pending.map(async ({ item, file }) => {
       try {
         const res = await api.upload(file);
         if (destroyed) return;
@@ -1231,9 +1248,11 @@ export function ChatPage({ root, params, ctx }) {
         item.error = error.message || '上传失败';
         toast(`文件上传失败：${item.error}`, 'error');
       }
-      renderAttachments();
-      updateComposer();
-    }
+      if (!destroyed) {
+        renderAttachments();
+        updateComposer();
+      }
+    }));
   }
 
   function removeAttachment(localId) {
@@ -1723,7 +1742,7 @@ export function ChatPage({ root, params, ctx }) {
     updateComposer();
     const optimisticId = `local:${Date.now()}`;
     addBlock({
-      id: optimisticId, type: 'user', text: text.trim(), images: images.map((item) => item.previewUrl || item.url).filter(Boolean),
+      id: optimisticId, type: 'user', text: text.trim(), images: images.map((item) => item.url || item.previewUrl).filter(Boolean),
       files: files.map((item) => ({ name: item.name, size: item.size })), pending: true,
     });
     scrollToBottom();
@@ -1792,7 +1811,8 @@ export function ChatPage({ root, params, ctx }) {
       ${threadId ? `<button class="action-item" type="button" data-act="rename">${icon('edit', 18)}<span>重命名对话</span></button>` : ''}
       ${threadId ? `<button class="action-item" type="button" data-act="refresh">${icon('refresh', 18)}<span>重新加载对话</span></button>` : ''}
       ${projectPath ? `<button class="action-item" type="button" data-act="project">${icon('folder', 18)}<span>查看项目</span></button>` : ''}
-      ${threadId ? `<button class="action-item" type="button" data-act="copy-id">${icon('copy', 18)}<span>复制对话编号</span></button>` : ''}`;
+      ${threadId ? `<button class="action-item" type="button" data-act="copy-id">${icon('copy', 18)}<span>复制对话编号</span></button>` : ''}
+      ${threadId ? `<button class="action-item action-danger" type="button" data-act="delete">${icon('trash', 18)}<span>删除对话</span></button>` : ''}`;
     const sheet = openSheet({ title: '对话操作', body });
     body.addEventListener('click', async (event) => {
       const btn = event.target.closest('[data-act]');
@@ -1815,6 +1835,26 @@ export function ChatPage({ root, params, ctx }) {
       } else if (act === 'copy-id' && threadId) {
         const ok = await copyText(threadId);
         toast(ok ? '已复制对话编号' : '复制失败', ok ? 'success' : 'error');
+      } else if (act === 'delete' && threadId) {
+        if (running) { toast('任务运行中，请先中断后再删除', 'info'); return; }
+        const title = (thread && thread.title) || '未命名对话';
+        const ok = await confirmSheet({
+          title: '删除对话',
+          message: `永久删除「${title}」？对话记录将从 Codex 中移除，无法恢复；项目文件和已上传文件不会被删除。`,
+          confirmText: '删除',
+          danger: true,
+        });
+        if (!ok) return;
+        deleting = true;
+        try {
+          await api.deleteThread(threadId);
+          toast('已删除对话', 'success');
+          if (projectPath) navigate(projectUrl(projectPath), { replace: true });
+          else navigate('/', { replace: true });
+        } catch (error) {
+          deleting = false;
+          toast(error.message || '删除失败', 'error');
+        }
       }
     });
   }
@@ -1882,7 +1922,7 @@ export function ChatPage({ root, params, ctx }) {
   });
   inputEl.addEventListener('paste', (event) => {
     const files = event.clipboardData && event.clipboardData.files;
-    if (files && files.length) { addFiles(files); }
+    if (files && files.length) { event.preventDefault(); addFiles(files); }
   });
 
   messagesEl.addEventListener('scroll', () => {

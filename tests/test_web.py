@@ -182,6 +182,7 @@ class WebApiTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(content_type, response.headers["Content-Type"], path)
                 if path.startswith("/static/js") or path.startswith("/static/css"):
                     self.assertIn("default-src 'self'", response.headers.get("Content-Security-Policy", ""))
+                    self.assertEqual(response.headers.get("Cache-Control"), "no-cache")
 
         # Unauthenticated API access is rejected with a JSON error.
         async with self.session.get(f"{self.base}/api/me") as response:
@@ -297,11 +298,16 @@ class WebApiTests(unittest.IsolatedAsyncioTestCase):
         token, _ = await self.pair()
         headers = self.bearer(token)
         async with self.session.get(f"{self.base}/api/projects", headers=headers) as response:
-            projects = (await response.json())["projects"]
+            payload = await response.json()
+        projects = payload["projects"]
         by_path = {item["path"]: item for item in projects}
         self.assertIn(str(self.project), by_path)
         self.assertEqual(by_path[str(self.project)]["thread_count"], 2)
         self.assertFalse(by_path[str(self.project)]["registered"])
+        recent = payload["threads"]
+        self.assertEqual([item["id"] for item in recent], ["thr_web_active", "thr_web_1"])
+        self.assertEqual(recent[0]["project"], "proj-web")
+        self.assertEqual(recent[0]["cwd"], str(self.project))
 
         async with self.session.post(f"{self.base}/api/projects", json={"path": str(self.project)},
                                      headers=headers) as response:
@@ -334,6 +340,20 @@ class WebApiTests(unittest.IsolatedAsyncioTestCase):
                                        headers=headers) as response:
             self.assertEqual(response.status, 200)
             self.assertEqual(await response.json(), {"ok": True})
+        # Removing a project hides it even though its cwd still owns threads.
+        async with self.session.get(f"{self.base}/api/projects", headers=headers) as response:
+            payload = await response.json()
+        self.assertNotIn(str(self.project), {item["path"] for item in payload["projects"]})
+        self.assertEqual(payload["threads"], [])
+        # Adding it back lifts the hidden flag.
+        async with self.session.post(f"{self.base}/api/projects", json={"path": str(self.project)},
+                                     headers=headers) as response:
+            self.assertEqual(response.status, 201)
+        async with self.session.get(f"{self.base}/api/projects", headers=headers) as response:
+            payload = await response.json()
+        restored = next(item for item in payload["projects"] if item["path"] == str(self.project))
+        self.assertTrue(restored["registered"])
+        self.assertEqual([item["id"] for item in payload["threads"]], ["thr_web_active", "thr_web_1"])
         async with self.session.post(f"{self.base}/api/projects", data="[bad",
                                      headers={**headers, "Content-Type": "application/json"}) as response:
             self.assertEqual(response.status, 400)
@@ -445,6 +465,11 @@ class WebApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(created["action"], "started")
         self.assertTrue(created["thread_id"].startswith("thr_new_"))
         self.assertEqual(created["title"], "你好，新对话")
+        # Local mutations invalidate the short catalog cache immediately.
+        async with self.session.get(f"{self.base}/api/threads", params={"cwd": str(self.project)},
+                                    headers=headers) as response:
+            after_create = await response.json()
+        self.assertIn(created["thread_id"], [item["id"] for item in after_create["threads"]])
 
         # Steering a running turn.
         async with self.session.post(f"{self.base}/api/threads/thr_web_active/messages",
@@ -480,6 +505,18 @@ class WebApiTests(unittest.IsolatedAsyncioTestCase):
                                      json={"name": "  "}, headers=headers) as response:
             self.assertEqual(response.status, 400)
             self.assertEqual((await response.json())["error"]["code"], "empty_name")
+
+        async with self.session.delete(f"{self.base}/api/threads/thr_web_1", headers=headers) as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(await response.json(), {"ok": True, "thread_id": "thr_web_1"})
+        self.assertNotIn("thr_web_1", self.codex.threads)
+        async with self.session.get(f"{self.base}/api/threads", params={"cwd": str(self.project)},
+                                    headers=headers) as response:
+            after_delete = await response.json()
+        self.assertNotIn("thr_web_1", [item["id"] for item in after_delete["threads"]])
+        async with self.session.delete(f"{self.base}/api/threads/thr_web_1", headers=headers) as response:
+            self.assertEqual(response.status, 404)
+            self.assertEqual((await response.json())["error"]["code"], "thread_not_found")
 
     async def test_turns_lite_item_detail_and_gzip(self):
         token, _ = await self.pair()

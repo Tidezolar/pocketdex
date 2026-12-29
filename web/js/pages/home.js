@@ -40,6 +40,8 @@ export function HomePage({ root, ctx }) {
   let loading = false;
   let loadPromise = null;
   let reloadTimer = null;
+  let pendingRefresh = false;
+  let cachedProjects = [];
   let touchStartY = null;
   let pulling = false;
   let refreshing = false;
@@ -73,6 +75,7 @@ export function HomePage({ root, ctx }) {
   function renderData(data) {
     const threads = (data.threads || []).slice().sort((a, b) => (b.recency_at || b.updated_at || 0) - (a.recency_at || a.updated_at || 0));
     const projects = data.projects || [];
+    cachedProjects = projects;
     const recent = threads.slice(0, 10);
     const parts = [];
     if (recent.length) {
@@ -118,7 +121,10 @@ export function HomePage({ root, ctx }) {
   }
 
   function load({ silent = false } = {}) {
-    if (loading) return loadPromise;
+    if (loading) {
+      if (silent) pendingRefresh = true;
+      return loadPromise;
+    }
     loading = true;
     if (!silent && !contentEl.querySelector('.home-section')) {
       contentEl.innerHTML = `<div class="section-head"><span class="section-title">最近对话</span></div><div class="thread-list">${threadSkeletonHtml(4)}</div>`;
@@ -134,6 +140,10 @@ export function HomePage({ root, ctx }) {
       } finally {
         loading = false;
         loadPromise = null;
+        if (pendingRefresh && !destroyed) {
+          pendingRefresh = false;
+          scheduleReload();
+        }
       }
     })();
     return loadPromise;
@@ -172,9 +182,22 @@ export function HomePage({ root, ctx }) {
   $('#go-files').addEventListener('click', () => navigate(filesUrl('~')));
   $('#go-settings').addEventListener('click', () => navigate('/settings'));
   $('#new-chat-btn').addEventListener('click', () => {
-    // Prefer the most recently used project; otherwise just use home cwd.
+    // Prefer the most recently used project; reuse the last loaded list to skip a round trip.
+    if (cachedProjects.length) {
+      const target = cachedProjects.find((p) => p.path);
+      if (target) { navigate(newChatUrl(target.path)); return; }
+    }
+    if (loading && loadPromise) {
+      loadPromise.then((ok) => {
+        const target = cachedProjects.find((p) => p.path);
+        if (target) navigate(newChatUrl(target.path));
+        else navigate(cachedProjects.length ? '/settings' : '/settings?add=1');
+      });
+      return;
+    }
     api.projects().then((data) => {
-      const projects = (data.projects || []).filter((p) => p.path);
+      cachedProjects = data.projects || [];
+      const projects = cachedProjects.filter((p) => p.path);
       if (projects.length) navigate(newChatUrl(projects[0].path));
       else navigate('/settings?add=1');
     }).catch(() => navigate('/settings'));

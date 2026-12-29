@@ -1,6 +1,9 @@
 /* PocketDex service worker: app-shell cache + Web Push + notification click. */
 
-const VERSION = 'pocketdex-v0.7.0';
+const VERSION = 'pocketdex-v0.8.0';
+// 0.7 and older did not listen for controllerchange, so after their cached
+// shell is replaced we reload open pages explicitly to pick up the new JS.
+const LEGACY_SHELL = /^pocketdex-v0\.[0-7](?:\.|$)/;
 const SHELL = [
   '/',
   '/manifest.webmanifest',
@@ -40,8 +43,20 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
     const keys = await caches.keys();
+    const hadLegacyShell = keys.some((key) => LEGACY_SHELL.test(key));
     await Promise.all(keys.filter((key) => key !== VERSION).map((key) => caches.delete(key)));
     await self.clients.claim();
+    if (hadLegacyShell) {
+      const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      await Promise.all(windows.map(async (client) => {
+        try {
+          const url = new URL(client.url);
+          if (url.origin === self.location.origin && typeof client.navigate === 'function') {
+            await client.navigate(client.url);
+          }
+        } catch (error) { /* best effort */ }
+      }));
+    }
   })());
 });
 

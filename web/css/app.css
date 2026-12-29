@@ -368,6 +368,7 @@ a { color: var(--blue); }
 .msg-role { font-size: 11px; font-weight: 700; color: var(--text-3); letter-spacing: .06em; text-transform: uppercase; }
 .msg-actions { display: flex; gap: 8px; margin-top: 1px; }
 .stream-cursor { display: inline-block; width: 8px; height: 15px; background: var(--text-2); border-radius: 1px; margin-left: 2px; vertical-align: -2px; animation: blink 1s steps(1) infinite; }
+.md.streaming-md { white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
 
 /* reasoning */
 .reasoning {
@@ -629,6 +630,7 @@ a { color: var(--blue); }
 }
 .action-item:active { background: var(--surface-2); }
 .action-item .icon { color: var(--text-3); }
+.action-item.action-danger, .action-item.action-danger .icon { color: var(--red); }
 
 .model-picker { display: flex; flex-direction: column; gap: 10px; }
 .model-list {

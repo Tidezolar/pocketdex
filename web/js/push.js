@@ -5,7 +5,9 @@ import { api } from './api.js';
 export async function registerServiceWorker() {
   if (!('serviceWorker' in navigator)) return null;
   try {
-    return await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+    const registration = await navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' });
+    registration.update().catch(() => {});
+    return registration;
   } catch (error) {
     console.warn('service worker registration failed', error);
     return null;

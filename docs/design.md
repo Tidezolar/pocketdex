@@ -1,6 +1,6 @@
 # PocketDex 设计说明
 
-本文记录 PocketDex v0.7.0 的结构、数据模型、接口与安全边界，供二次开发和排查问题参考。面向使用者的安装与部署步骤见 [README](../README.md)。
+本文记录 PocketDex v0.8.0 的结构、数据模型、接口与安全边界，供二次开发和排查问题参考。面向使用者的安装与部署步骤见 [README](../README.md)。
 
 ## 1. 目标与边界
 
@@ -34,7 +34,7 @@
 | 模块 | 职责 |
 | --- | --- |
 | `config.py` | TOML 配置 + 环境变量 + 命令行覆盖；默认路径与端口。 |
-| `store.py` | `state.json` 原子写（临时文件 + `fsync` + `os.replace`）与 `fcntl` 文件锁；每次读取按 mtime 重新加载，因此 CLI 生成的配对码无需重启服务即可生效。 |
+| `store.py` | `state.json` 原子写（临时文件 + `fsync` + `os.replace`）与 `fcntl` 文件锁；每次读取按 mtime 重新加载，因此 CLI 生成的配对码无需重启服务即可生效。`snapshot()` 返回深拷贝供修改，`peek()` 为只读视图，鉴权、资产签名与通知状态读取不再深拷贝整份状态。 |
 | `auth.py` | 配对码、设备令牌、令牌哈希、HMAC 签名、配对限流。 |
 | `events.py` | 进程内发布/订阅总线，给每个 WebSocket 连接一个有界队列；队列满时丢弃最旧事件，慢客户端不会阻塞桥接。 |
 | `app_server.py` | app-server JSON-RPC 客户端：校验 socket 属主与类型、自动重连、请求超时；对客户端未实现的服务端请求按失败关闭处理。 |
@@ -48,7 +48,7 @@
 前端要点：
 
 - `web/js/app.js` 负责启动、登录态检查、WebSocket 生命周期与全局连接状态条。
-- `web/js/pages/chat.js` 负责消息流合并（按 item id 更新块）、流式节流渲染、向上滚动分页、附件上传（图片缩略图与普通文件 chip）、审批弹层、中断/steer、重命名；v0.7.0 增加输入区弹层菜单：`/` 触发快捷命令与技能列表、`@` 防抖搜索项目文件、`/model` 模型与推理强度选择弹层，支持键盘与触控，组件卸载时清理计时器与事件监听；用户消息中的内部附件引用块与线程摘要会还原为干净的文件标签。
+- `web/js/pages/chat.js` 负责消息流合并（按 item id 更新块）、流式节流渲染、向上滚动分页、附件上传（图片缩略图与普通文件 chip，v0.8.0 改为并发上传）、审批弹层、中断/steer、重命名与删除对话；v0.8.0 起流式期间只更新纯文本与光标，完成后统一渲染 Markdown 并保持底部滚动；v0.7.0 增加输入区弹层菜单：`/` 触发快捷命令与技能列表、`@` 防抖搜索项目文件、`/model` 模型与推理强度选择弹层，支持键盘与触控，组件卸载时清理计时器与事件监听；用户消息中的内部附件引用块与线程摘要会还原为干净的文件标签。
 - `web/js/pages/files.js` 提供服务器文件浏览器（`#/files?path=`）与文件查看页（`#/file?path=`）：目录列表、Markdown / 文本代码 / 图片预览、视频与音频内嵌播放、PDF/二进制「打开 / 下载」外部打开、所在目录跳转；首页右上角与项目页「文件」按钮是入口。目录列表在会话内缓存并后台静默刷新，返回目录时恢复滚动位置。
 - `bridge.list_files` 使用 `os.scandir` 读取目录，先按「目录优先、名称不区分大小写」排序，再只对前 500 项执行 `stat()` 组装返回数据；普通文件不逐项 `resolve()`，仅符号链接会解析并校验是否仍在用户主目录内。
 - `web/js/markdown.js` 使用本地 vendor（marked + DOMPurify + highlight.js），在严格 CSP 下渲染 Markdown 与 GFM 表格，并增强代码块复制、图片预览；对话中的本地文档链接（绝对路径、相对工作目录、`file://`）会改写为应用内 `#/file?path=` 路由，文件查看页内的相对链接按当前文件所在目录解析。
@@ -73,6 +73,7 @@ assets/        上传图片与缓存的本地图片
 | `devices[]` | 已配对设备：`id`、`name`、令牌哈希、`created_at`、`last_seen_at`、`revoked_at`。 |
 | `pair_codes[]` | 未使用/已过期的配对码记录（存哈希，带过期时间与备注）。 |
 | `projects[]` | 用户添加的项目目录。 |
+| `hidden_projects[]` | 用户从首页移除的项目路径（最多 100 条）；移除仅隐藏，重新添加目录时移出该列表。 |
 | `settings.ntfy` | `enabled`、`url`、`topic`、`token`。 |
 | `settings.webpush` | `enabled`。 |
 | `vapid` | 首次需要时生成的 VAPID 公私钥。 |
@@ -92,7 +93,7 @@ assets/        上传图片与缓存的本地图片
 | `GET /api/me` | 当前设备信息。 |
 | `GET /api/devices` / `DELETE /api/devices/{id}` | 列出 / 撤销设备。 |
 | `POST /api/logout` | 撤销当前设备令牌。 |
-| `GET/POST/DELETE /api/projects` | 项目列表、添加项目目录、移除项目。 |
+| `GET/POST/DELETE /api/projects` | 项目列表（同时返回跨项目最近 10 条对话 `threads`）、添加项目目录、移除项目（写入 `hidden_projects`，对话仍保留）。 |
 | `GET /api/fs/dirs?path=` | 服务器目录浏览（受限于用户家目录与已配置目录）。 |
 | `GET /api/files?path=` | 服务器目录列表：返回非隐藏的目录与文件条目（名称、绝对路径、类型、大小、修改时间），限制在用户主目录内，最多 500 项。 |
 | `GET /api/files/read?path=` | 只读查看服务器文件：返回 `kind`（`dir` / `markdown` / `text` / `image` / `video` / `audio` / `pdf` / `binary`）、最多前 512 KB 文本内容或签名 URL；路径解析后必须位于用户主目录且属主匹配。 |
@@ -108,6 +109,7 @@ assets/        上传图片与缓存的本地图片
 | `POST /api/threads/{tid}/rename` | 重命名线程。 |
 | `POST /api/threads/{tid}/review` | 对当前工作区启动 Codex 审查（`review/start`）。 |
 | `POST /api/threads/{tid}/compact` | 压缩当前线程上下文（`thread/compact/start`）。 |
+| `DELETE /api/threads/{tid}` | 永久删除对话（`thread/delete`），清除运行中标记并广播 `thread.removed`；不存在时返回 404。 |
 | `GET /api/approvals` / `POST /api/approvals/{id}` | 待处理审批列表 / 提交决定（允许或拒绝）。 |
 | `POST /api/uploads` | 上传任意文件（multipart，受 `max_upload_bytes` 限制），返回资产 id、签名 URL、原始安全文件名与 `kind`（`image` / `file`）；图片按内容嗅探识别，非图片文件固定保存为普通文件资产。 |
 | `GET /api/assets/{id}?sig=…` | 读取上传资产（签名 URL）：图片内联返回，普通文件以 `application/octet-stream` + `Content-Disposition: attachment` 返回。 |
@@ -126,7 +128,7 @@ assets/        上传图片与缓存的本地图片
 连接 `GET /api/ws`，令牌可通过 `Authorization: Bearer`、`Sec-WebSocket-Protocol: pocketdex.v1, token.<token>` 或 `?token=` 传递。连接后服务端先发 `hello`：
 
 ```json
-{"type":"hello","app":"pocketdex","version":"0.7.0","protocol":1,"app_server_connected":true,"server_time":1730000000.0}
+{"type":"hello","app":"pocketdex","version":"0.8.0","protocol":1,"app_server_connected":true,"server_time":1730000000.0}
 ```
 
 客户端可发送 `{"type":"ping"}`，服务端回 `{"type":"pong","ts":…}`。其余为服务端推送事件，前端按 `type` 分发：
@@ -261,3 +263,26 @@ JS Bridge（`window.PocketDexAndroid`，由 `web/js/pages/settings.js` 调用）
 
 - `tests/fake_codex.py` 补充 `skills/list`、`model/list`、`fuzzyFileSearch`、`review/start`、`thread/compact/start` 的假 RPC；`tests/test_web.py` 新增 `test_composer_menus_skills_search_models_review_compact`，覆盖搜索、技能、模型、技能与普通文件发送、审查与压缩；`tests/test_normalize_assets.py` 覆盖普通文件上传与线程预览清理；167 上 108 项测试全部通过。
 - 实机验证：167 上 live API 确认技能列表 115 项、搜索返回 30 项、模型 9 个；MuMu 模拟器覆盖 `/` 命令与技能过滤、`/model` 选择、`@` 搜索与插入、Android 文件选择器选择 `probe-note.txt` 上传并发送、Codex 实际读取 `.pocketdex/uploads/` 附件并回复 `FILE_OK`；另用临时项目验证 `model/effort` 覆盖与 `skill` input 被真实 app-server 接受（测试线程与临时项目随后已删除）。
+
+## 14. 首页最近对话、对话删除与性能优化（v0.8.0）
+
+目标是在不引入重依赖的前提下，补齐日常管理入口并降低移动端流式与列表页开销。
+
+**后端**
+
+- 最近对话与项目隐藏：`GET /api/projects` 额外返回 `threads`（跨项目按活跃时间排序的前 10 条，带项目名与运行中覆盖）；`remove_project` 将路径写入 `hidden_projects` 并从 `projects[]` 移除，`get_projects` 过滤隐藏项目及其线程，`add_project` 重新添加时解除隐藏；`get_threads(cwd=...)` 仍可直接按路径访问。目录校验在同一次请求内按 cwd 去重。
+- 对话删除：`Bridge.delete_thread(tid)` 调用 app-server `thread/delete`，清理 `_active_turns`、使列表缓存失效并广播 `thread.removed`；HTTP 路由 `DELETE /api/threads/{tid}` 需要设备令牌与 Origin 校验，重复删除返回 404。
+- 列表缓存：`_catalog_raw()` 增加 1.5 秒 TTL 与异步锁合并并发请求；`send_message`、重命名、审查、压缩、删除以及 app-server 的 thread/turn 生命周期事件都会立即让缓存失效；监控轮询与基线仍强制刷新。
+- 目录与存储：`browse_dirs` 只对排序后的候选目录逐个解析，收集到 200 个有效结果即停止；`_ensure_git_exclude` 解析 `.git` 文件与 `commondir`，支持 worktree / submodule；`AssetStore` 缓存资产路径，状态读取改为 `Store.peek()` 只读视图，避免每次验签、鉴权与通知状态查询深拷贝 `state.json`；普通文件名保留 `.gitignore` 这类前导点。
+
+**前端**
+
+- 首页：直接使用 `/api/projects` 返回的最近对话，渲染跨项目列表（带项目名）；新建对话复用已加载项目列表，首次加载失败不闪空；加载进行中收到实时事件会排队补刷一次。
+- 对话页：流式文本增量只更新纯文本节点与光标，完成后一次性 `marked` + `DOMPurify` 渲染；移除每个增量触发的额外滚动与命令输出 DOM 写入，统一在 80ms 合批里更新并自动贴底，`turn.completed` 重排后若原本在底部则保持底部；附件上传并发执行，发送时的乐观图片使用已上传签名 URL；支持粘贴文件，更多菜单新增「删除对话」，退出/其他设备删除时通过 `thread.removed` 同步。
+- Markdown：`normalizeCjkEmphasis` 在非代码区域把 `**注意：**不要…` 这类紧邻中文标点的闭合标记调整为 `**注意**：不要…`，避免 CommonMark 将星号按字面显示。
+- 缓存与升级：静态资源响应设置 `Cache-Control: no-cache`（依靠 ETag 协商），Service Worker 更新为 `pocketdex-v0.8.0`；`push.js` 使用 `updateViaCache: 'none'` 主动检查更新；`app.js` 监听 `controllerchange`，首页等非聊天页自动刷新、聊天页只提示；`sw.js` 激活时若检测到 ≤ v0.7 的旧缓存（旧前端不会监听 `controllerchange`）直接 `client.navigate` 刷新已打开页面。设置页避免重复请求推送状态。
+
+**验证**
+
+- `tests/test_bridge.py` 覆盖最近对话顺序、隐藏项目及恢复；`tests/test_web.py` 覆盖 `/api/projects` 返回 `threads`、移除/恢复项目、`DELETE /api/threads/{tid}`（含重复删除 404）与静态资源 `Cache-Control: no-cache`；`tests/test_normalize_assets.py` 覆盖 worktree `gitdir`/`commondir` 的 exclude 写入与点文件命名。167 上 111 项测试全部通过。
+- 实机验证：167 上 live API 实测新建临时对话、最近对话包含新线程、`DELETE /api/threads/{tid}` 后返回 404 并从列表消失；MuMu 模拟器实测首页展示跨项目最近对话、长回复流式输出与完成后 Markdown 渲染、更多菜单删除确认并跳转项目页；临时线程、项目目录、设备与 token 已清理。

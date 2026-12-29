@@ -149,7 +149,10 @@ export function SettingsPage({ root, params, ctx }) {
         ${!connected && lastError ? `<div class="kv-row"><span class="kv-key">错误</span><span class="kv-val kv-error">${esc(lastError)}</span></div>` : ''}
         <div class="setting-actions"><button class="btn btn-ghost btn-sm" id="server-refresh" type="button">${icon('refresh', 14)} 刷新状态</button></div>`;
       const refresh = card.querySelector('#server-refresh');
-      if (refresh) refresh.addEventListener('click', () => { loadServer(); loadPushState(); });
+      if (refresh) refresh.addEventListener('click', () => {
+        loadServer().finally(() => { if (!destroyed) loadPushState(); });
+        loadNotifications();
+      });
     } catch (error) {
       if (destroyed) return;
       card.innerHTML = `<div class="empty-mini">${esc(error.message || '读取失败')}</div>`;
@@ -306,7 +309,6 @@ export function SettingsPage({ root, params, ctx }) {
       if (meData) meData.notifications = status;
       else meData = { notifications: status };
       fillNtfyForm();
-      await loadPushState();
     } catch (error) {
       if (destroyed) return;
       $('#push-desc').textContent = `读取通知状态失败：${error.message || ''}`;
@@ -351,7 +353,7 @@ export function SettingsPage({ root, params, ctx }) {
     else navigate('/', { replace: true });
   });
 
-  loadServer().then(() => loadPushState());
+  loadServer().finally(() => { if (!destroyed) loadPushState(); });
   loadDevices();
   loadNotifications();
   if (params.add === '1') setTimeout(openAddProject, 250);

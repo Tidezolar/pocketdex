@@ -39,6 +39,7 @@ export function ProjectPage({ root, params, ctx }) {
   let destroyed = false;
   let reloadTimer = null;
   let loading = false;
+  let pendingRefresh = false;
 
   function renderThreads(threads) {
     if (!threads.length) {
@@ -54,7 +55,7 @@ export function ProjectPage({ root, params, ctx }) {
   }
 
   async function load() {
-    if (loading) return;
+    if (loading) { pendingRefresh = true; return; }
     loading = true;
     try {
       const data = await api.threads(path);
@@ -73,6 +74,10 @@ export function ProjectPage({ root, params, ctx }) {
       if (retry) retry.addEventListener('click', () => load());
     } finally {
       loading = false;
+      if (pendingRefresh && !destroyed) {
+        pendingRefresh = false;
+        scheduleReload();
+      }
     }
   }
 
@@ -87,7 +92,7 @@ export function ProjectPage({ root, params, ctx }) {
   $('#btn-remove').addEventListener('click', async () => {
     const ok = await confirmSheet({
       title: '移除项目',
-      message: `从 PocketDex 项目列表中移除「${name}」？服务器上的文件和历史对话不会被删除。`,
+      message: `从 PocketDex 项目列表中移除「${name}」？服务器上的文件和历史对话不会被删除，再次添加该目录即可恢复显示。`,
       confirmText: '移除',
       danger: true,
     });

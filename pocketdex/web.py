@@ -125,8 +125,13 @@ def create_app(
         response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
         if request.path.startswith("/api/"):
             response.headers.setdefault("Cache-Control", "no-store")
-        elif not request.path.startswith("/api/assets/") and request.path not in ("/api/local-image", "/api/local-file"):
-            response.headers.setdefault("Content-Security-Policy", CSP)
+        else:
+            if request.path.startswith("/static/"):
+                # Unversioned JS/CSS must revalidate so the service worker and
+                # WebView pick up new builds after a server upgrade.
+                response.headers.setdefault("Cache-Control", "no-cache")
+            if not request.path.startswith("/api/assets/") and request.path not in ("/api/local-image", "/api/local-file"):
+                response.headers.setdefault("Content-Security-Policy", CSP)
         return response
 
     @web.middleware
@@ -329,6 +334,10 @@ def create_app(
     async def api_thread_compact(request: web.Request):
         tid = request.match_info["tid"]
         return web.json_response(await bridge.compact_thread(tid))
+
+    async def api_thread_delete(request: web.Request):
+        tid = request.match_info["tid"]
+        return web.json_response(await bridge.delete_thread(tid))
 
     # -- approvals -------------------------------------------------------
     async def api_approvals(request: web.Request):
@@ -623,6 +632,7 @@ def create_app(
     app.router.add_post("/api/threads/{tid}/rename", api_thread_rename)
     app.router.add_post("/api/threads/{tid}/review", api_thread_review)
     app.router.add_post("/api/threads/{tid}/compact", api_thread_compact)
+    app.router.add_delete("/api/threads/{tid}", api_thread_delete)
 
     app.router.add_get("/api/approvals", api_approvals)
     app.router.add_post("/api/approvals/{approval_id}", api_approval_resolve)

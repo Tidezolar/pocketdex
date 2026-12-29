@@ -32,6 +32,7 @@ def default_state() -> dict:
         "devices": [],
         "pair_codes": [],
         "projects": [],
+        "hidden_projects": [],
         "settings": {
             "ntfy": {"enabled": False, "url": "https://ntfy.sh", "topic": "", "token": ""},
             "webpush": {"enabled": True},
@@ -90,6 +91,8 @@ class Store:
             data["pair_codes"] = []
         if not isinstance(data.get("projects"), list):
             data["projects"] = []
+        if not isinstance(data.get("hidden_projects"), list):
+            data["hidden_projects"] = []
         if not isinstance(data.get("push_subscriptions"), list):
             data["push_subscriptions"] = []
         if not isinstance(data.get("notified"), list):
@@ -150,6 +153,16 @@ class Store:
     def snapshot(self) -> dict:
         self._reload()
         return copy.deepcopy(self._data or default_state())
+
+    def peek(self) -> dict:
+        """Read-only view of the state without deepcopying.
+
+        Callers must treat the returned mapping as immutable. Mutations always
+        build a deep copy under the file lock and swap ``_data``, so holding a
+        reference only risks staleness, never partial writes.
+        """
+        self._reload()
+        return self._data or default_state()
 
     def mutate(self, fn):
         """Run ``fn(data)`` under an exclusive lock and persist the result."""

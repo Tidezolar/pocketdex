@@ -165,7 +165,7 @@ class Notifier:
 
     # -- status ----------------------------------------------------------
     def status(self) -> dict:
-        data = self.store.snapshot()
+        data = self.store.peek()
         settings = data.get("settings", {})
         ntfy = settings.get("ntfy", {})
         webpush_settings = settings.get("webpush", {})
@@ -190,7 +190,7 @@ class Notifier:
         return ensure_vapid(self.store)["public_key"]
 
     def ntfy_configured(self) -> bool:
-        settings = self.store.snapshot().get("settings", {}).get("ntfy", {})
+        settings = self.store.peek().get("settings", {}).get("ntfy", {})
         return bool(settings.get("enabled") and settings.get("url") and settings.get("topic"))
 
     # -- sending ---------------------------------------------------------
@@ -199,12 +199,12 @@ class Notifier:
         results = {"ntfy": "skipped", "webpush": "skipped"}
         if self.ntfy_configured():
             results["ntfy"] = await self._send_ntfy(title, body, url=url, tags=tags or [], priority=priority)
-        if ec is not None and self.store.snapshot().get("settings", {}).get("webpush", {}).get("enabled", True):
+        if ec is not None and self.store.peek().get("settings", {}).get("webpush", {}).get("enabled", True):
             results["webpush"] = await self._send_webpush(title, body, url=url)
         return results
 
     async def _send_ntfy(self, title: str, body: str, *, url: str, tags: list[str], priority: int) -> str:
-        ntfy = self.store.snapshot().get("settings", {}).get("ntfy", {})
+        ntfy = self.store.peek().get("settings", {}).get("ntfy", {})
         base_url = str(ntfy.get("url") or "").strip().rstrip("/")
         topic = str(ntfy.get("topic") or "").strip()
         if not base_url or not topic or not base_url.lower().startswith(("http://", "https://")):
@@ -233,7 +233,7 @@ class Notifier:
             return f"error: {type(error).__name__}"
 
     async def _send_webpush(self, title: str, body: str, *, url: str) -> str:
-        data = self.store.snapshot()
+        data = self.store.peek()
         subscriptions = data.get("push_subscriptions", [])
         if not subscriptions:
             return "skipped"

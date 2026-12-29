@@ -81,6 +81,14 @@ class AssetTests(unittest.TestCase):
         self.assertEqual(disguised_path.suffix, ".bin")
         self.assertFalse(self.assets.is_image_path(disguised_path))
 
+    def test_save_keeps_dotfile_name(self):
+        saved = self.assets.save_bytes(b"node_modules/\n", ".gitignore")
+        self.assertEqual(saved["name"], ".gitignore")
+        self.assertEqual(saved["kind"], "file")
+        verified = self.assets.verify_asset(saved["id"], saved["url"].split("sig=")[1])
+        self.assertIsNotNone(verified)
+        self.assertTrue(str(verified).startswith(str(self.assets.dir)))
+
     def test_rejects_bad_uploads(self):
         with self.assertRaises(AssetError):
             self.assets.save_bytes(b"")
@@ -186,6 +194,35 @@ class AssetTests(unittest.TestCase):
         self.assertIn("https://example.com/b.png", rewritten)
         self.assertIn("![相对](", rewritten)
         self.assertIn("<img src=\"/api/local-image?path=", rewritten)
+
+
+class BridgeWorktreeTests(unittest.TestCase):
+    def test_git_exclude_supports_worktree_git_file(self):
+        from pocketdex.bridge import Bridge
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo_git = root / "main.git"
+            (repo_git / "info").mkdir(parents=True)
+            worktree_git = repo_git / "worktrees" / "wt"
+            worktree_git.mkdir(parents=True)
+            (worktree_git / "commondir").write_text("../..\n", encoding="utf-8")
+            worktree = root / "worktree"
+            worktree.mkdir()
+            (worktree / ".git").write_text(f"gitdir: {worktree_git}\n", encoding="utf-8")
+            (repo_git / "info" / "exclude").write_text("*.log", encoding="utf-8")
+            Bridge._ensure_git_exclude(worktree)
+            Bridge._ensure_git_exclude(worktree)
+            lines = (repo_git / "info" / "exclude").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines.count(".pocketdex/"), 1)
+        self.assertIn("*.log", lines)
+
+    def test_git_exclude_ignores_missing_git_dir(self):
+        from pocketdex.bridge import Bridge
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".git").write_text("gitdir: /nonexistent/path\n", encoding="utf-8")
+            Bridge._ensure_git_exclude(root)
+            self.assertFalse(Path("/nonexistent/path/info/exclude").exists())
 
 
 class NormalizeTests(unittest.TestCase):
