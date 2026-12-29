@@ -11,12 +11,14 @@ import mimetypes
 import os
 from pathlib import Path
 import re
+import secrets
+import shutil
 import stat
 import time
 
 from . import VERSION
 from .app_server import AppServerClient, AppServerDisconnected, AppServerError, RpcError
-from .assets import AssetStore, IMAGE_EXTENSIONS
+from .assets import AssetStore, IMAGE_EXTENSIONS, safe_display_name
 from .config import Config
 from .events import EventBus
 from .normalize import normalize_item, normalize_turn, thread_summary, turn_error_text, turn_final_text
@@ -29,6 +31,14 @@ THREAD_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,100}$")
 TERMINAL = ("completed", "failed", "interrupted")
 MAX_TEXT_LENGTH = 50000
 MAX_IMAGES_PER_MESSAGE = 8
+MAX_FILES_PER_MESSAGE = 4
+MAX_SKILLS_PER_MESSAGE = 4
+MAX_SEARCH_RESULTS = 30
+MAX_SKILLS_CACHE = 120.0
+MAX_MODELS_CACHE = 300.0
+MODEL_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,100}$")
+EFFORT_RE = re.compile(r"^[a-z][a-z0-9_-]{0,24}$")
+UPLOAD_REF_DIR = ".pocketdex/uploads"
 MAX_FILE_VIEW_BYTES = 512 * 1024
 MAX_FILE_LIST = 500
 MARKDOWN_EXTENSIONS = {".md", ".markdown", ".mdown", ".mkd", ".mdx"}
@@ -138,6 +148,8 @@ class Bridge:
         self._monitor_baseline_done = False
         self._poll_cache: dict[str, float] = {}
         self._notified_memory: set[str] = set()
+        self._skills_cache: dict[str, tuple[float, dict]] = {}
+        self._models_cache: tuple[float, dict] | None = None
         self._started_at = time.time()
         self._closed = False
 
@@ -338,6 +350,8 @@ class Bridge:
                 future = self._approval_futures.get(approval_id)
                 if future is not None and not future.done():
                     future.set_result("cancel")
+        elif method in ("skills/changed", "skills/changed/notification"):
+            self._skills_cache.clear()
 
     # -- approvals -------------------------------------------------------
     def on_app_request(self, request_id, method: str, params: dict):
@@ -629,6 +643,175 @@ class Bridge:
         language = ext.lstrip(".") or "text"
         return {**base, "kind": "text", "content": text, "truncated": truncated, "language": language}
 
+    # -- composer menus: skills, file search, models ---------------------
+    async def search_files(self, raw_cwd: str, query: str) -> dict:
+        cwd = str(safe_directory(raw_cwd))
+        value = " ".join(str(query or "").split())[:100]
+        if not value:
+            return {"files": [], "query": "", "truncated": False}
+        result = await self._call("fuzzyFileSearch", {"query": value, "roots": [cwd]}, timeout=8)
+        rows = result.get("files") if isinstance(result, dict) else []
+        rows = rows if isinstance(rows, list) else []
+        files: list[dict] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            rel_path = str(row.get("path") or "").replace("\\", "/").strip()
+            if rel_path.startswith("/"):
+                try:
+                    rel_path = Path(rel_path).resolve().relative_to(Path(cwd)).as_posix()
+                except (OSError, RuntimeError, ValueError):
+                    continue
+            if not rel_path or ".." in rel_path.split("/") or "\x00" in rel_path:
+                continue
+            kind = "dir" if row.get("match_type") == "directory" else "file"
+            files.append({
+                "name": str(row.get("file_name") or Path(rel_path).name)[:200],
+                "path": rel_path[:500],
+                "type": kind,
+                "score": row.get("score") if isinstance(row.get("score"), (int, float)) else 0,
+            })
+            if len(files) >= MAX_SEARCH_RESULTS:
+                break
+        return {"files": files, "truncated": len(rows) > len(files), "query": value}
+
+    async def list_skills(self, raw_cwd: str, refresh: bool = False) -> dict:
+        cwd = str(safe_directory(raw_cwd))
+        now = time.monotonic()
+        cached = self._skills_cache.get(cwd)
+        if cached is not None and not refresh and now - cached[0] < MAX_SKILLS_CACHE:
+            return {**cached[1], "cached": True}
+        result = await self._call("skills/list", {"cwds": [cwd]}, timeout=20)
+        entries = result.get("data") if isinstance(result, dict) else []
+        entries = entries if isinstance(entries, list) else []
+        by_name: dict[str, tuple[int, dict]] = {}
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            entry_cwd = entry.get("cwd")
+            base_rank = 0 if entry_cwd == cwd else 1
+            for skill in entry.get("skills") or []:
+                if not isinstance(skill, dict) or not skill.get("enabled"):
+                    continue
+                name = str(skill.get("name") or "").strip()
+                if not name or len(name) > 120:
+                    continue
+                scope = str(skill.get("scope") or "")
+                rank = base_rank * 10 + (0 if scope == "user" else 1 if scope == "system" else 2)
+                iface = skill.get("interface") if isinstance(skill.get("interface"), dict) else {}
+                item = {
+                    "name": name,
+                    "displayName": str(iface.get("displayName") or name)[:120],
+                    "shortDescription": str(iface.get("shortDescription") or skill.get("shortDescription") or "")[:200],
+                    "description": str(skill.get("description") or "")[:500],
+                    "defaultPrompt": str(iface.get("defaultPrompt") or "")[:500] or None,
+                    "brandColor": str(iface.get("brandColor") or "")[:16] or None,
+                    "path": str(skill.get("path") or ""),
+                    "scope": scope,
+                    "pluginId": str(skill.get("pluginId") or "") or None,
+                }
+                previous = by_name.get(name)
+                if previous is None or rank < previous[0]:
+                    by_name[name] = (rank, item)
+        skills = [item for _rank, item in by_name.values()]
+        payload = {"skills": skills, "cwd": cwd, "count": len(skills)}
+        self._skills_cache[cwd] = (now, payload)
+        if len(self._skills_cache) > 8:
+            oldest = min(self._skills_cache, key=lambda key: self._skills_cache[key][0])
+            if oldest != cwd:
+                self._skills_cache.pop(oldest, None)
+        return {**payload, "cached": False}
+
+    async def list_models(self, refresh: bool = False) -> dict:
+        now = time.monotonic()
+        cached = self._models_cache
+        if cached is not None and not refresh and now - cached[0] < MAX_MODELS_CACHE:
+            return {**cached[1], "cached": True}
+        result = await self._call("model/list", {}, timeout=25)
+        rows = result.get("data") if isinstance(result, dict) else []
+        rows = rows if isinstance(rows, list) else []
+        models: list[dict] = []
+        seen: set[str] = set()
+        for row in rows:
+            if not isinstance(row, dict) or row.get("hidden"):
+                continue
+            model_id = str(row.get("model") or row.get("id") or "").strip()
+            if not model_id or model_id in seen or not MODEL_ID_RE.match(model_id):
+                continue
+            seen.add(model_id)
+            efforts: list[dict] = []
+            for option in row.get("supportedReasoningEfforts") or []:
+                if not isinstance(option, dict):
+                    continue
+                effort = str(option.get("reasoningEffort") or "").strip()
+                if effort and EFFORT_RE.match(effort):
+                    efforts.append({"effort": effort, "description": str(option.get("description") or "")[:200]})
+            models.append({
+                "id": model_id,
+                "displayName": str(row.get("displayName") or model_id)[:120],
+                "description": str(row.get("description") or "")[:400],
+                "isDefault": bool(row.get("isDefault")),
+                "defaultReasoningEffort": str(row.get("defaultReasoningEffort") or "medium"),
+                "reasoningEfforts": efforts,
+            })
+        default = next((item["id"] for item in models if item["isDefault"]), models[0]["id"] if models else None)
+        payload = {"models": models, "default": default}
+        self._models_cache = (now, payload)
+        return {**payload, "cached": False}
+
+    # -- thread actions: review, compact ---------------------------------
+    async def _active_turn_for(self, tid: str) -> str | None:
+        try:
+            page = await self._turns_page(tid, limit=5, view="summary")
+        except BridgeError:
+            return self._active_turns.get(tid)
+        for turn in page.get("data") or []:
+            if isinstance(turn, dict) and turn.get("status") == "inProgress":
+                return turn.get("id")
+        self._active_turns.pop(tid, None)
+        return None
+
+    async def start_review(self, tid: str) -> dict:
+        tid = validate_thread_id(tid)
+        async with self._lock_for(tid):
+            thread = await self._get_thread_row(tid)
+            if optional_directory(thread.get("cwd")) is None:
+                raise BridgeError("该对话的工作目录不可用", 403, "invalid_cwd")
+            if await self._active_turn_for(tid):
+                raise BridgeError("任务正在运行，请等待完成或中断后再发起审查", 409, "turn_active")
+            status = thread.get("status") if isinstance(thread.get("status"), dict) else {}
+            if (status.get("type") or "") == "notLoaded":
+                await self._call("thread/resume", {"threadId": tid, "excludeTurns": True}, timeout=30)
+            try:
+                result = await self._call("review/start", {
+                    "threadId": tid,
+                    "target": {"type": "uncommittedChanges"},
+                    "delivery": "inline",
+                }, timeout=30)
+            except BridgeError as error:
+                if error.code == "app_server_rejected":
+                    raise BridgeError("无法发起代码审查（该目录可能没有 Git 改动）", 409, "review_failed")
+                raise
+            turn = result.get("turn") if isinstance(result, dict) else None
+            turn_id = turn.get("id") if isinstance(turn, dict) else None
+            if turn_id:
+                self._active_turns[tid] = turn_id
+            return {"action": "started", "thread_id": tid, "turn_id": turn_id}
+
+    async def compact_thread(self, tid: str) -> dict:
+        tid = validate_thread_id(tid)
+        async with self._lock_for(tid):
+            thread = await self._get_thread_row(tid)
+            if optional_directory(thread.get("cwd")) is None:
+                raise BridgeError("该对话的工作目录不可用", 403, "invalid_cwd")
+            if await self._active_turn_for(tid):
+                raise BridgeError("任务正在运行，请等待完成或中断后再压缩上下文", 409, "turn_active")
+            status = thread.get("status") if isinstance(thread.get("status"), dict) else {}
+            if (status.get("type") or "") == "notLoaded":
+                await self._call("thread/resume", {"threadId": tid, "excludeTurns": True}, timeout=30)
+            await self._call("thread/compact/start", {"threadId": tid}, timeout=30)
+            return {"ok": True, "thread_id": tid}
+
     def add_project(self, raw_path: str) -> dict:
         resolved = str(safe_directory(raw_path))
 
@@ -728,47 +911,169 @@ class Bridge:
                 break
         raise BridgeError("未找到该步骤", 404, "item_not_found")
 
+    @staticmethod
+    def _ensure_git_exclude(cwd: Path) -> None:
+        """Keep uploaded copies out of local git status without editing .gitignore."""
+        git_dir = cwd / ".git"
+        if not git_dir.is_dir():
+            return
+        exclude = git_dir / "info" / "exclude"
+        try:
+            existing = exclude.read_text(encoding="utf-8", errors="ignore") if exclude.exists() else ""
+            if ".pocketdex/" in existing.splitlines():
+                return
+            exclude.parent.mkdir(parents=True, exist_ok=True)
+            with exclude.open("a", encoding="utf-8") as stream:
+                if existing and not existing.endswith("\n"):
+                    stream.write("\n")
+                stream.write(".pocketdex/\n")
+        except OSError:
+            pass
+
+    def _copy_upload_to_workspace(self, cwd: Path, asset_path: Path, raw_name: str | None) -> str:
+        display_name = safe_display_name(raw_name or asset_path.name, fallback="file")
+        if not Path(display_name).suffix and asset_path.suffix and asset_path.suffix != ".bin":
+            display_name += asset_path.suffix
+        uploads_dir = cwd / UPLOAD_REF_DIR
+        uploads_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        target_name = f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}-{display_name}"
+        target = uploads_dir / target_name
+        tmp = uploads_dir / f".upload-{secrets.token_hex(4)}"
+        try:
+            shutil.copyfile(asset_path, tmp)
+            os.replace(tmp, target)
+        finally:
+            try:
+                if tmp.exists():
+                    tmp.unlink()
+            except OSError:
+                pass
+        self._ensure_git_exclude(cwd)
+        return target.relative_to(cwd).as_posix()
+
     async def send_message(self, tid: str | None, text: str, images: list | None = None,
-                           cwd: str | None = None) -> dict:
+                           cwd: str | None = None, files: list | None = None,
+                           skills: list | None = None, model: str | None = None,
+                           effort: str | None = None) -> dict:
         text = text if isinstance(text, str) else ""
         if len(text) > MAX_TEXT_LENGTH:
             raise BridgeError(f"消息过长（最多 {MAX_TEXT_LENGTH} 字）", 413, "too_long")
         images = images or []
+        files = files or []
+        skills = skills or []
         if not isinstance(images, list) or len(images) > MAX_IMAGES_PER_MESSAGE:
             raise BridgeError(f"最多附带 {MAX_IMAGES_PER_MESSAGE} 张图片", 400, "too_many_images")
-        input_items: list[dict] = []
-        if text.strip():
-            input_items.append({"type": "text", "text": text})
+        if not isinstance(files, list) or len(files) > MAX_FILES_PER_MESSAGE:
+            raise BridgeError(f"最多附带 {MAX_FILES_PER_MESSAGE} 个文件", 400, "too_many_files")
+        if len(images) + len(files) > MAX_IMAGES_PER_MESSAGE:
+            raise BridgeError(f"最多附带 {MAX_IMAGES_PER_MESSAGE} 个附件", 400, "too_many_attachments")
+        if not isinstance(skills, list) or len(skills) > MAX_SKILLS_PER_MESSAGE:
+            raise BridgeError(f"一次最多启用 {MAX_SKILLS_PER_MESSAGE} 个技能", 400, "too_many_skills")
+        model_value = None
+        if isinstance(model, str) and model.strip():
+            model_value = model.strip()
+            if not MODEL_ID_RE.match(model_value):
+                raise BridgeError("模型名称无效", 400, "invalid_model")
+        effort_value = None
+        if isinstance(effort, str) and effort.strip():
+            effort_value = effort.strip()
+            if not EFFORT_RE.match(effort_value):
+                raise BridgeError("推理强度无效", 400, "invalid_effort")
+
+        skill_items: list[dict] = []
+        for entry in skills:
+            if not isinstance(entry, dict):
+                raise BridgeError("技能信息无效", 400, "invalid_skill")
+            name = str(entry.get("name") or "").strip()[:120]
+            raw_path = entry.get("path")
+            if not name or not isinstance(raw_path, str) or not raw_path.strip():
+                raise BridgeError("技能信息无效", 400, "invalid_skill")
+            try:
+                resolved = safe_user_path(raw_path)
+            except BridgeError:
+                raise BridgeError("技能文件不存在或不可访问", 400, "invalid_skill")
+            if not resolved.is_file():
+                raise BridgeError("技能文件不存在或不可访问", 400, "invalid_skill")
+            skill_items.append({"type": "skill", "name": name, "path": str(resolved)})
+
+        image_items: list[dict] = []
         for asset_id in images:
             path = self.assets.asset_path(str(asset_id))
             if path is None:
                 raise BridgeError("图片不存在或已失效，请重新上传", 400, "invalid_image")
-            input_items.append({"type": "localImage", "path": str(path)})
-        if not input_items:
+            if not self.assets.is_image_path(path):
+                raise BridgeError("该附件不是图片，请作为文件发送", 400, "invalid_image")
+            image_items.append({"type": "localImage", "path": str(path)})
+
+        file_sources: list[tuple[Path, str]] = []
+        for entry in files:
+            if isinstance(entry, dict):
+                asset_id = entry.get("id")
+                raw_name = entry.get("name") if isinstance(entry.get("name"), str) else None
+            else:
+                asset_id = entry
+                raw_name = None
+            path = self.assets.asset_path(str(asset_id or ""))
+            if path is None or self.assets.is_image_path(path):
+                raise BridgeError("文件不存在或已失效，请重新上传", 400, "invalid_file")
+            file_sources.append((path, raw_name or path.name))
+
+        if not text.strip() and not image_items and not file_sources and not skill_items:
             raise BridgeError("消息不能为空", 400, "empty_message")
 
+        async def build_input(project_dir: Path) -> list[dict]:
+            refs: list[str] = []
+            for source_path, raw_name in file_sources:
+                relative = await asyncio.to_thread(
+                    self._copy_upload_to_workspace, project_dir, source_path, raw_name
+                )
+                refs.append(relative)
+            full_text = text
+            if refs:
+                block = "[已上传附件，请直接读取]\n" + "\n".join(f"@{ref}" for ref in refs)
+                full_text = (text.rstrip() + "\n\n" + block) if text.strip() else block
+            if len(full_text) > MAX_TEXT_LENGTH:
+                raise BridgeError(f"消息过长（最多 {MAX_TEXT_LENGTH} 字）", 413, "too_long")
+            items: list[dict] = []
+            if full_text.strip():
+                items.append({"type": "text", "text": full_text})
+            items.extend(skill_items)
+            items.extend(image_items)
+            return items
+
+        title_source = text.strip() or (file_sources[0][1] if file_sources else "")
         if tid in (None, "", "new"):
             if not cwd:
                 raise BridgeError("新建对话需要指定项目目录", 400, "missing_cwd")
-            project_dir = str(safe_directory(cwd))
+            project_dir_path = safe_directory(cwd)
+            project_dir = str(project_dir_path)
+            input_items = await build_input(project_dir_path)
             async with self._lock_for("new:" + project_dir):
-                started = await self._call("thread/start", {"cwd": project_dir}, timeout=30)
+                start_params: dict = {"cwd": project_dir}
+                if model_value:
+                    start_params["model"] = model_value
+                started = await self._call("thread/start", start_params, timeout=30)
                 thread = (started or {}).get("thread") if isinstance(started, dict) else None
                 new_tid = thread.get("id") if isinstance(thread, dict) else None
                 if not isinstance(new_tid, str) or not THREAD_ID_RE.match(new_tid):
                     raise BridgeError("app-server 返回了无效的对话编号", 502, "invalid_thread")
-                turn = await self._call("turn/start", {"threadId": new_tid, "input": input_items}, timeout=30)
+                turn_params: dict = {"threadId": new_tid, "input": input_items}
+                if model_value:
+                    turn_params["model"] = model_value
+                if effort_value:
+                    turn_params["effort"] = effort_value
+                turn = await self._call("turn/start", turn_params, timeout=30)
                 turn_id = ((turn or {}).get("turn") or {}).get("id") if isinstance(turn, dict) else None
                 if turn_id:
                     self._active_turns[new_tid] = turn_id
-                title = self._derive_title(text)
+                title = self._derive_title(title_source)
                 if title:
                     asyncio.create_task(self._auto_name(new_tid, title))
                 self._publish({"type": "thread.updated", "thread": {
-                    "id": new_tid, "title": title or "新对话", "preview": " ".join(text.split())[:160],
+                    "id": new_tid, "title": title or "新对话", "preview": " ".join(title_source.split())[:160],
                     "cwd": project_dir, "project": Path(project_dir).name, "status": "active",
                     "active_flags": [], "active": True, "created_at": time.time(),
-                    "updated_at": time.time(), "recency_at": time.time(), "model": None,
+                    "updated_at": time.time(), "recency_at": time.time(), "model": model_value,
                     "source": None, "ephemeral": False,
                 }})
                 return {"action": "started", "thread_id": new_tid, "turn_id": turn_id, "title": title}
@@ -776,17 +1081,12 @@ class Bridge:
         tid = validate_thread_id(tid)
         async with self._lock_for(tid):
             thread = await self._get_thread_row(tid)
-            if optional_directory(thread.get("cwd")) is None:
+            cwd_value = thread.get("cwd")
+            if optional_directory(cwd_value) is None:
                 raise BridgeError("该对话的工作目录不可用", 403, "invalid_cwd")
-            active_turn_id = None
-            try:
-                page = await self._turns_page(tid, limit=5, view="summary")
-                for turn in page.get("data") or []:
-                    if turn.get("status") == "inProgress":
-                        active_turn_id = turn.get("id")
-                        break
-            except BridgeError:
-                pass
+            project_dir_path = safe_directory(cwd_value)
+            input_items = await build_input(project_dir_path)
+            active_turn_id = await self._active_turn_for(tid)
             status = thread.get("status") if isinstance(thread.get("status"), dict) else {}
             status_kind = status.get("type") or ""
             if active_turn_id:
@@ -806,7 +1106,12 @@ class Bridge:
                 raise BridgeError("任务运行中但暂时无法确认当前轮次，请稍后重试", 409, "active_unknown")
             if status_kind == "notLoaded":
                 await self._call("thread/resume", {"threadId": tid, "excludeTurns": True}, timeout=30)
-            turn = await self._call("turn/start", {"threadId": tid, "input": input_items}, timeout=30)
+            turn_params = {"threadId": tid, "input": input_items}
+            if model_value:
+                turn_params["model"] = model_value
+            if effort_value:
+                turn_params["effort"] = effort_value
+            turn = await self._call("turn/start", turn_params, timeout=30)
             turn_id = ((turn or {}).get("turn") or {}).get("id") if isinstance(turn, dict) else None
             if turn_id:
                 self._active_turns[tid] = turn_id

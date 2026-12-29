@@ -60,12 +60,30 @@ class AssetTests(unittest.TestCase):
         self.assertIsNone(self.assets.verify_asset("0" * 24, signature))
         self.assertEqual(self.assets.mime_for(path), "image/png")
 
+    def test_save_generic_file(self):
+        saved = self.assets.save_bytes(b"hello file\n", "../../论文 报告.pdf")
+        self.assertEqual(saved["kind"], "file")
+        self.assertEqual(saved["mime"], "application/pdf")
+        self.assertEqual(saved["name"], "论文 报告.pdf")
+        self.assertRegex(saved["id"], r"^[a-f0-9]{24}$")
+        signature = parse_qs(urlsplit(saved["url"]).query)["sig"][0]
+        path = self.assets.verify_asset(saved["id"], signature)
+        self.assertIsNotNone(path)
+        self.assertEqual(path.suffix, ".pdf")
+        self.assertFalse(self.assets.is_image_path(path))
+        self.assertEqual(path.read_bytes(), b"hello file\n")
+        # A non-image payload with an image filename must not be served as an image.
+        disguised = self.assets.save_bytes(b"plain text", "fake.png")
+        self.assertEqual(disguised["kind"], "file")
+        disguised_path = self.assets.verify_asset(
+            disguised["id"], parse_qs(urlsplit(disguised["url"]).query)["sig"][0]
+        )
+        self.assertEqual(disguised_path.suffix, ".bin")
+        self.assertFalse(self.assets.is_image_path(disguised_path))
+
     def test_rejects_bad_uploads(self):
         with self.assertRaises(AssetError):
             self.assets.save_bytes(b"")
-        with self.assertRaises(AssetError) as ctx:
-            self.assets.save_bytes(b"not an image")
-        self.assertEqual(ctx.exception.status, 400)
         with self.assertRaises(AssetError) as ctx:
             self.assets.save_bytes(PNG_BYTES + b"\x00" * 2048)
         self.assertEqual(ctx.exception.status, 413)
@@ -328,6 +346,16 @@ class NormalizeTests(unittest.TestCase):
         self.assertEqual(turn_error_text(failed), "rate limited")
         fallback = {"items": [{"type": "agentMessage", "text": "partial", "phase": "commentary"}]}
         self.assertEqual(turn_final_text(fallback), "partial")
+
+    def test_thread_summary_hides_upload_marker_from_preview(self):
+        row = {
+            "id": "t1",
+            "cwd": str(self.tmp.name),
+            "preview": "read this file [已上传附件，请直接读取] @.pocketdex/uploads/20261229-225410-ae76-probe-note.txt",
+        }
+        self.assertEqual(thread_summary(row)["preview"], "read this file")
+        normal = {"id": "t2", "cwd": str(self.tmp.name), "preview": "diagnose [已上传附件] failure"}
+        self.assertEqual(thread_summary(normal)["preview"], "diagnose [已上传附件] failure")
 
 
 if __name__ == "__main__":

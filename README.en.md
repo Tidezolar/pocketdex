@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-v0.6.1-2b2b2b">
+  <img alt="version" src="https://img.shields.io/badge/version-v0.7.0-2b2b2b">
   <img alt="python" src="https://img.shields.io/badge/python-3.11%2B-3776ab">
   <img alt="android" src="https://img.shields.io/badge/android-8.0%2B-3ddc84">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-green">
@@ -33,7 +33,8 @@ A native Android shell, **PocketDex for Android** (`android/`), is included too:
 - **History paging**: long threads load the latest turns first and fetch earlier ones on scroll, preserving original Markdown.
 - **Native rendering**: Markdown, GFM tables (horizontal scroll), syntax-highlighted code blocks with copy, quotes, task lists, links and inline images (tap to preview). Local Markdown document links in chat (absolute paths, paths relative to the project directory, or `file://`) open directly inside the app; relative links and images between documents work as well.
 - **Server file browser**: open it from the folder button on the home page or the “文件” (Files) button on a project page (restricted to the current user's home directory, dotfiles hidden by default). Browse directories and preview Markdown, text/code (with syntax highlighting) and images, and play video/audio inline; PDF and other binary files offer an “打开 / 下载” (Open / Download) action that hands off to the system browser in the Android app. Sizes and modification times are shown, and the file viewer can jump to its containing directory.
-- **Image attachments**: attach multiple images from the composer (up to 10&nbsp;MB each) and send them to Codex; locally generated images are embedded in place through signed capability URLs.
+- **Attachments**: attach up to 8 images and up to 4 arbitrary files (10&nbsp;MB per file) from the composer. Files are uploaded to the asset store, copied into `.pocketdex/uploads/` in the project directory when sent, referenced in the message as `@.pocketdex/uploads/…`, and shown as clean file chips in the conversation bubble. Locally generated images are embedded in place through signed capability URLs.
+- **Composer menus (v0.7.0)**: type `/` for quick commands and skills, including `/model` (switch model and reasoning effort), `/review`, `/compact`, `/mention` (same as `@`) and skill filtering/selection; type `@` to search and reference files in the current project. Menus work with keyboard Up/Down, Enter, Tab, Esc and touch; file search is debounced at 160&nbsp;ms and limited to 30 results, skills and models are cached on the server, the skills list loads lazily per project, and stale search responses are discarded to keep typing responsive.
 - **Command approvals**: approval requests from Codex appear as a bottom sheet with the command and reason; allow or decline directly.
 - **Completion notifications**: Web Push (VAPID, no third-party service) and ntfy. On iOS, Web Push requires adding the PWA to the Home Screen first.
 - **Appearance & settings**: follow system / light / dark themes; server status, paired devices and notification settings live on one page.
@@ -69,6 +70,12 @@ v0.5.0 adds jump-host (ProxyJump, two-hop) support: the setup screen's SSH secti
 | Setup screen · jump-host target server |
 | --- |
 | ![Android jump-host setup](docs/screenshots/android-ssh-jump.png) |
+
+v0.7.0 composer menus, captured on the MuMu emulator:
+
+| `/` commands and skills | `/model` model & effort | `@` project file search |
+| --- | --- | --- |
+| ![Slash menu](docs/screenshots/composer-slash.png) | ![Model picker](docs/screenshots/composer-model.png) | ![File search](docs/screenshots/composer-at.png) |
 
 ## Quick start
 
@@ -114,7 +121,7 @@ Everyone runs their own server and the phone connects to it directly — no rela
 
 Besides installing the PWA to your home screen, you can install the native Android app **PocketDex for Android** (`xyz.tidez.pocketdex`, Android 8.0+). The app only provides a native setup screen (server URL + pairing code) and a WebView hosting the UI served by your server; the chat UI is the same PWA code, so it updates with the server without reinstalling the APK.
 
-1. Download the APK from [Releases](https://github.com/Tidezolar/pocketdex/releases) (`PocketDex-0.6.1.apk`) and install it (allow installing from unknown sources on first install).
+1. Download the APK from [Releases](https://github.com/Tidezolar/pocketdex/releases) (`PocketDex-0.7.0.apk`) and install it (allow installing from unknown sources on first install).
 2. On the server run `python3 -m pocketdex pair`: it creates a one-time pairing code (valid for 10 minutes) and prints the **phone URL**, a **one-tap pair link** (`pocketdex://pair?url=…&code=…`) and a browser pair link (`http://<host>/#/pair?code=…`). If it only says the server is listening on 127.0.0.1, run `./scripts/install.sh --lan` to make it reachable on your network (or pass `--url` with your public/Tailscale address).
 3. Copy the one-tap pair link to your phone clipboard, open **PocketDex** and tap “粘贴” (Paste): the app recognises the link, fills in the server URL and pairing code and connects straight away. Or fill the fields manually: **server URL** (e.g. `http://192.168.1.10:8790`, `https://dex.example.com`; `http://` may be omitted) and **pairing code** (optional — leave it blank to enter it on the in-app pair page), then tap “连接服务器” (Connect).
 4. The app probes `GET /api/health` to confirm the server is reachable, then enters the app: if a pairing code was given it is pre-filled on the in-app pair page with the default device name “Android 手机” (editable); tap “配对并连接” (Pair & connect) to reach the home screen. Later launches go straight into the app; to switch servers use *Settings → Android 应用 → 更换服务器* (pre-filled with the current address).
@@ -154,7 +161,7 @@ python3 -m pocketdex ssh-pair \
 
 > - The app only requests `INTERNET` and `ACCESS_NETWORK_STATE` and allows cleartext `http://` (for Tailscale / LAN / SSH tunnels); use HTTPS when exposed publicly.
 > - Browser Web Push is unavailable inside the app; configure **ntfy** under *Settings → 完成通知* (with the ntfy app) for lock-screen alerts.
-> - The WebView handles file choosers, so image attachments work from the composer; the Back button follows page history first (chat → home) and exits only from the home screen; if the server is unreachable a native error screen offers Retry or Change server.
+> - The WebView handles file choosers: since v0.7.0 it opens the system document picker based on the page's `accept` types (any file when no type is specified), so both images and ordinary files can be attached; the Back button follows page history first (chat → home) and exits only from the home screen; if the server is unreachable a native error screen offers Retry or Change server.
 > - For temporary USB debugging: `adb reverse tcp:8790 tcp:8790` and use `http://127.0.0.1:8790` as the server URL.
 > - Deep links (`adb shell am start -a android.intent.action.VIEW -d "<link>"`):
 >   - `pocketdex://pair?url=http://127.0.0.1:8790&code=<pair-code>` pre-fills the URL and code and connects automatically;
@@ -181,7 +188,7 @@ port = 8790                 # bind port
 public_url = ""             # public URL, e.g. https://dex.example.com (used in notification/pair links)
 poll_interval = 10          # background completion polling interval in seconds (min 2)
 approval_timeout = 300      # approval request timeout in seconds
-max_upload_bytes = 10485760 # max upload size per image, bytes
+max_upload_bytes = 10485760 # max upload size per file, bytes
 notify_excerpt = 160        # notification excerpt length, chars
 monitor_enabled = true      # set false to disable background completion polling and notifications
 ```
@@ -210,7 +217,7 @@ Environment variables `POCKETDEX_HOST`, `POCKETDEX_PORT`, `POCKETDEX_SOCKET`, `P
 
 - **Loopback by default**: `127.0.0.1:8790`; exposing it is your deliberate choice (VPN / reverse proxy / tunnel).
 - **Pairing & tokens**: pairing codes are single-use, expire after 10 minutes by default, and pairing attempts are rate-limited. Device tokens are returned once at pairing and stored only as hashes; revocation takes effect immediately.
-- **Signed capability URLs**: browser `<img>` requests cannot carry an `Authorization` header, so uploaded and generated images are served via unguessable IDs plus an HMAC signature bound to the asset and path — no arbitrary file access.
+- **Signed capability URLs**: browser `<img>` requests cannot carry an `Authorization` header, so uploaded images, ordinary file assets and generated images are served via unguessable IDs plus an HMAC signature bound to the asset and path — no arbitrary file access. Ordinary file assets are always served as downloads and never inlined as images or scripts.
 - **Cross-site protection**: write requests check `Origin`; pages ship a strict CSP (`script-src 'self'`, no inline scripts), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, a minimal `Permissions-Policy`, and `/api/*` responses use `Cache-Control: no-store`.
 - **Minimal trust boundary**: verifies the owner of the app-server Unix socket and fails closed for unknown server-initiated requests.
 - **Your data stays on your server**: everything lives in `~/.local/state/pocketdex` (`state.json` and `assets/`); no central database. The CLI and service share state safely through file locks.
@@ -269,6 +276,7 @@ tools/                icon generators (PWA and Android)
 
 | Version | Changes |
 | --- | --- |
+| v0.7.0 | Desktop-Codex parity for the composer, with performance kept in check: any ordinary file can be uploaded (up to 4, 10&nbsp;MB each), stored as an asset, copied into `.pocketdex/uploads/` of the project directory when sent, referenced as an `@` path in the message and shown as a clean file chip; images still use `localImage`. Typing `/` opens quick commands and skills (`/model`, `/review`, `/compact`, `/mention` and skill filtering); `@` searches and references project files; `/model` switches model and reasoning effort; `/review` and `/compact` trigger review and context compaction; selected skills are sent as structured `skill` input items. New APIs: `GET /api/files/search`, `GET /api/skills`, `GET /api/models`, `POST /api/threads/{tid}/review`, `POST /api/threads/{tid}/compact`. Skills cache for 120&nbsp;s, models for 300&nbsp;s, file search returns at most 30 results; the composer debounces search by 160&nbsp;ms and drops stale responses; the model list scrolls within a capped height so effort and action buttons stay visible. Conversation bubbles and thread previews render attachments without the internal upload marker; the Android file chooser uses the page's `accept` types so any file can be picked. |
 | v0.6.1 | Faster file listings: the server now uses `os.scandir`, `stat()`s only the first 500 entries after sorting, and skips per-entry `resolve()` for regular files (symlinks are still resolved and checked against the home directory). Measured on a 316-entry directory: ~29 ms → ~3 ms; on a 3000-entry directory: ~186 ms → ~8 ms. The front end caches directory listings for the session with silent background refresh, restores scroll positions when returning to a directory, uses `content-visibility` for long lists, and animates the refresh button while loading. Web asset cache version is bumped to `pocketdex-v0.6.1`. |
 | v0.6.0 | View server files inside the app: new `GET /api/files?path=` directory listing and `GET /api/files/read?path=` file reader (restricted to the user's home directory; relative images in Markdown files are rewritten to signed local-image URLs). File browser entries on the home page and project page let you browse directories and preview Markdown, text/code (syntax highlighted) and images, play video/audio inline, and open or download PDF and other binary files in the system browser through signed `GET /api/local-file` links. Listings skip hidden files and show sizes and modification times. Local Markdown document links in chat (absolute paths, paths relative to the project directory, or `file://`) open in the in-app viewer, and relative links between documents resolve from the current file's directory. Web asset cache version is bumped. |
 | v0.5.2 | Faster conversation loading and a more compact reasoning view: history requests from the chat page use `lite=1`, command output is fetched on demand when a command card is expanded (new `GET /api/threads/{tid}/items/{item_id}?turn_id=` detail endpoint), collapsed command/file/tool cards render no body up front, and the initial block list is mounted in one DOM batch; API JSON responses are gzip-compressed. Scattered reasoning entries within a turn are merged into one collapsed “思考过程 · N 步” card that only shows the step count by default and a deduplicated clean step list when expanded, instead of dumping raw reasoning text. The web asset cache version is bumped. |

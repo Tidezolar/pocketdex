@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-v0.6.1-2b2b2b">
+  <img alt="version" src="https://img.shields.io/badge/version-v0.7.0-2b2b2b">
   <img alt="python" src="https://img.shields.io/badge/python-3.11%2B-3776ab">
   <img alt="android" src="https://img.shields.io/badge/android-8.0%2B-3ddc84">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-green">
@@ -33,7 +33,8 @@ PocketDex 是一个单用户、自托管的 Web 应用（PWA）：服务跑在�
 - **历史分页**：打开长对话时先加载最近几轮，向上滚动按需加载更早记录；保留原始 Markdown。
 - **原生渲染**：Markdown、GFM 表格（横向滚动）、代码块高亮与复制、引用、任务列表、链接、内嵌图片（点开预览）；对话里的本地 Markdown 文档链接（绝对路径、相对项目目录或 `file://`）点击后在应用内直接打开，文档之间的相对链接与相对图片同样可用。
 - **服务器文件浏览**：首页右上角文件夹按钮或项目页「文件」按钮进入服务器文件浏览器（限当前用户主目录，默认隐藏点文件），支持逐级浏览目录、查看 Markdown / 文本与代码 / 图片，以及直接播放视频/音频；PDF 与其他二进制文件提供「打开 / 下载」入口（Android 应用内调用系统浏览器）。目录与文件大小、修改时间一目了然，文件查看页可直接跳到所在目录。
-- **图片附件**：底部输入区上传图片（可多张，单张上限 10 MB），随消息发送给 Codex；模型生成的本地图片通过带签名的能力 URL 内嵌在原文位置。
+- **附件上传**：底部输入区可上传图片（最多 8 张）与任意普通文件（最多 4 个，单个文件上限 10 MB）；普通文件上传后复制到项目目录的 `.pocketdex/uploads/`，自动以 `@.pocketdex/uploads/…` 引用随消息发送，并在对话气泡中显示为文件标签。模型生成的本地图片通过带签名的能力 URL 内嵌在原文位置。
+- **输入区菜单（v0.7.0）**：输入 `/` 打开快捷命令与技能菜单，支持 `/model`（切换模型与推理强度）、`/review`、`/compact`、`/mention`（等同 `@`）以及直接筛选、选中技能；输入 `@` 搜索并引用当前项目文件。菜单支持键盘上下键 / Enter / Tab / Esc 与触屏点击；文件搜索防抖 160ms、最多返回 30 项，技能与模型列表在服务端缓存，技能列表按项目懒加载，过期响应会被丢弃，避免输入卡顿。
 - **命令审批**：Codex 发起审批请求时以底部弹层展示命令与原因，可直接允许或拒绝。
 - **完成通知**：Web Push（VAPID，无第三方服务）与 ntfy 双通道；iOS 需先把 PWA 添加到主屏幕才能收到 Web Push。
 - **外观与设置**：跟随系统 / 浅色 / 深色主题；服务器状态、已配对设备、通知设置集中在一个页面。
@@ -65,6 +66,12 @@ Android 应用（Android 15 模拟器实测，见下文「Android 应用」）�
 | ![Android 设置](docs/screenshots/android-settings.png) | ![Android 对话](docs/screenshots/android-chat.png) | ![Android SSH 通道配置](docs/screenshots/android-ssh.png) |
 
 > 勾选「通过 SSH 通道连接」后填写（或由 `pocketdex ssh-pair` 配对链接自动填入）SSH 网关、用户名与密钥，由应用内置的 SSH 隧道连接校园网 / 内网服务器。Android 截图中的一次性配对码仅用于测试，已失效。
+
+v0.7.0 输入区菜单实测（MuMu 模拟器）：
+
+| `/` 快捷命令与技能 | `/model` 模型与推理强度 | `@` 项目文件搜索 |
+| --- | --- | --- |
+| ![快捷命令](docs/screenshots/composer-slash.png) | ![模型选择](docs/screenshots/composer-model.png) | ![文件搜索](docs/screenshots/composer-at.png) |
 
 v0.5.0 新增跳板机（ProxyJump 两跳）支持：配置页在 SSH 区块中增加「目标服务器」字段，连接时先登录跳板机，再从跳板机转发到目标 sshd。
 
@@ -116,7 +123,7 @@ python3 -m pocketdex pair
 
 除了把 PWA 添加到主屏幕，也可以安装原生 Android 应用 **PocketDex for Android**（包名 `xyz.tidez.pocketdex`，Android 8.0+）。应用只做两件事：提供原生配置页（服务器地址 + 配对码），并用 WebView 承载服务器下发的界面；对话界面与 PWA 同源，服务器升级后应用内界面自动同步，无需重新安装 APK。
 
-1. 在 [Releases](https://github.com/Tidezolar/pocketdex/releases) 下载 APK（`PocketDex-0.6.1.apk`）并安装；首次安装需允许「安装未知来源应用」。
+1. 在 [Releases](https://github.com/Tidezolar/pocketdex/releases) 下载 APK（`PocketDex-0.7.0.apk`）并安装；首次安装需允许「安装未知来源应用」。
 2. 在服务器上运行 `python3 -m pocketdex pair`：生成一次性配对码（10 分钟内有效），并同时打印**手机访问地址**、**一键配对链接**（`pocketdex://pair?url=…&code=…`）和网页配对链接（`http://<地址>/#/pair?code=…`）。如果只提示「仅监听 127.0.0.1」，用 `./scripts/install.sh --lan` 让手机可直连（或改用 `--url` 指定公网/Tailscale 地址）。
 3. 把「一键配对链接」复制到手机剪贴板，打开 **PocketDex** 点右上角「粘贴」：应用会自动识别链接、填好服务器地址与配对码并直接连接。也可以手动填写：**服务器地址**（如 `http://192.168.1.10:8790`、`https://dex.example.com`，可省略 `http://`），**配对码**可填可不填（留空则进入应用后在配对页输入），点「连接服务器」。
 4. 应用请求 `GET /api/health` 确认服务器可达后进入应用：已填配对码时自动预填到应用内配对页，默认设备名「Android 手机」（可修改），点「配对并连接」进入首页。之后再次打开应用会直接进入主界面；需要换服务器时，在「设置 → Android 应用 → 更换服务器」回到原生配置页（已预填当前地址）。
@@ -156,7 +163,7 @@ python3 -m pocketdex ssh-pair \
 
 > - 应用只申请 `INTERNET` 与 `ACCESS_NETWORK_STATE` 权限，允许明文 `http://`（适合 Tailscale / 局域网 / SSH 隧道）；公网访问请用 HTTPS。
 > - 应用内不能使用浏览器 Web Push；锁屏通知请在「设置 → 完成通知」配置 **ntfy**，并安装 ntfy App。
-> - WebView 已适配文件选择器（选图上传），输入区可直接选图；返回键优先走页面历史（对话 → 首页），在首页再按返回退出；服务器不可达时显示原生错误页，可「重试」或「更换服务器」。
+> - WebView 已适配文件选择器：v0.7.0 起按网页 `accept` 类型打开系统文档选择器（不限定类型时可选任意文件，支持图片与普通文件附件）；返回键优先走页面历史（对话 → 首页），在首页再按返回退出；服务器不可达时显示原生错误页，可「重试」或「更换服务器」。
 > - USB 调试临时连接：`adb reverse tcp:8790 tcp:8790`，服务器地址填 `http://127.0.0.1:8790`。
 > - 深链（`adb shell am start -a android.intent.action.VIEW -d "<链接>"`）：
 >   - `pocketdex://pair?url=http://127.0.0.1:8790&code=<配对码>` 预填地址和配对码并自动连接；
@@ -183,7 +190,7 @@ port = 8790                 # 监听端口
 public_url = ""             # 对外访问地址，如 https://dex.example.com（通知/配对链接使用）
 poll_interval = 10          # 后台完成状态轮询间隔（秒，最小 2）
 approval_timeout = 300      # 审批请求超时（秒）
-max_upload_bytes = 10485760 # 单张上传大小上限（字节）
+max_upload_bytes = 10485760 # 单个上传文件大小上限（字节）
 notify_excerpt = 160        # 通知正文摘要长度（字符）
 monitor_enabled = true      # 关闭后不再后台轮询线程完成状态，也就不会发出完成通知
 ```
@@ -212,7 +219,7 @@ monitor_enabled = true      # 关闭后不再后台轮询线程完成状态，�
 
 - **只监听本机**：默认 `127.0.0.1:8790`，由你决定如何对外暴露（VPN / 反代 / 隧道）。
 - **配对与令牌**：配对码一次性、默认 10 分钟过期，配对尝试有频率限制；设备令牌只在配对响应中返回一次，服务端仅保存哈希；撤销立即生效。
-- **签名能力 URL**：浏览器的 `<img>` 无法携带 `Authorization` 头，因此上传图片与模型本地图片通过「不可猜测 ID + HMAC 签名」的 URL 访问，签名绑定资源与路径，不暴露服务器任意文件。
+- **签名能力 URL**：浏览器的 `<img>` 无法携带 `Authorization` 头，因此上传图片、普通文件资产与模型本地图片通过「不可猜测 ID + HMAC 签名」的 URL 访问，签名绑定资源与路径，不暴露服务器任意文件；普通文件资产固定以附件方式下载，不会被当作图片或脚本内联执行。
 - **跨站防护**：写操作校验 `Origin`；页面下发严格 CSP（`script-src 'self'`，无内联脚本）、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`Permissions-Policy` 最小化；`/api/*` 响应 `Cache-Control: no-store`。
 - **最小信任边界**：校验 app-server Unix socket 的路径与对端进程属主，不实现或默认拒绝未知的服务端请求。
 - **数据留在自己的服务器**：状态全部在 `~/.local/state/pocketdex`（`state.json` + `assets/`），不引入中心数据库；CLI 与服务通过文件锁安全共享状态。
@@ -271,6 +278,7 @@ tools/                图标生成脚本（PWA 与 Android）
 
 | 版本 | 更新内容 |
 | --- | --- |
+| v0.7.0 | 对齐桌面端 Codex 的输入区体验并控制性能开销：上传支持任意普通文件（最多 4 个，单个上限 10 MB），普通文件存入资产库后发送时复制到项目目录 `.pocketdex/uploads/` 并以 `@` 路径随消息引用，图片仍走 `localImage`；聊天输入 `/` 打开快捷命令与技能菜单（`/model`、`/review`、`/compact`、`/mention` 及技能筛选），`@` 搜索并引用项目文件；`/model` 可切换模型与推理强度，`/review`、`/compact` 直接触发审查与上下文压缩；选中技能以结构化 `skill` input 发送。新增 `GET /api/files/search`、`GET /api/skills`、`GET /api/models`、`POST /api/threads/{tid}/review`、`POST /api/threads/{tid}/compact`；技能缓存 120 秒、模型缓存 300 秒、文件搜索限制 30 项，前端搜索防抖 160ms 并丢弃过期响应，模型列表限高滚动避免操作区被挤出屏幕。对话气泡与列表摘要会把附件引用块还原为干净的文件标签；Android 文件选择器按网页 `accept` 类型选择任意文件。 |
 | v0.6.1 | 文件列表性能优化：服务端改用 `os.scandir`，只对排序后展示的前 500 项执行 `stat()`，普通条目跳过逐项 `resolve()`（仅符号链接解析并校验主目录边界）；实测 316 项目录耗时由约 29ms 降至 3ms，3000 项目录由约 186ms 降至 8ms。前端目录列表增加会话内缓存与后台静默刷新、返回目录时恢复滚动位置，长列表使用 `content-visibility` 降低渲染开销，手动刷新时按钮显示加载动画。Web 静态资源缓存版本更新为 `pocketdex-v0.6.1`。 |
 | v0.6.0 | 支持在应用内查看服务器文件：新增 `GET /api/files?path=` 目录列表与 `GET /api/files/read?path=` 文件读取接口（限用户主目录，Markdown 文件内相对图片自动改写为本地图片签名 URL）；首页右上角与项目页新增文件浏览器入口，可查看 Markdown、文本/代码（语法高亮）、图片，直接播放视频/音频，PDF 与其他二进制文件通过签名 `GET /api/local-file` 链接在系统浏览器中打开或下载。目录列表跳过隐藏文件并展示大小与修改时间。对话消息里的本地 Markdown 文档链接（绝对路径、相对项目目录或 `file://`）点击后直接在应用内打开，文档之间的相对链接按当前文件所在目录解析。Web 静态资源缓存版本同步更新。 |
 | v0.5.2 | 优化对话加载与思考过程展示：打开对话时历史接口使用 `lite=1` 精简载荷，命令输出改为展开时按需获取（新增 `GET /api/threads/{tid}/items/{item_id}?turn_id=` 详情接口），折叠的命令/文件/工具卡片不再预先渲染正文，首屏批量挂载 DOM；API JSON 响应支持 gzip 压缩。同一轮内零散的思考条目合并成一张「思考过程 · N 步」折叠卡片，默认只显示步数，展开后按去重后的简洁步骤列表展示，不再直接展示原始推理正文。Web 静态资源缓存版本同步更新。 |

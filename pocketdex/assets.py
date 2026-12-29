@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import html
+import mimetypes
 import os
 import re
 import secrets
@@ -38,6 +39,27 @@ def sniff_image(data: bytes) -> tuple[str, str] | None:
     return None
 
 
+def safe_display_name(raw, fallback: str = "file") -> str:
+    """Keep a short, harmless filename for display and workspace copies."""
+    value = str(raw or "").replace("\\", "/").split("/")[-1]
+    value = re.sub(r"[\x00-\x1f\x7f]", "", value).strip().strip(".")
+    value = re.sub(r"\s+", " ", value)
+    if not value:
+        value = fallback
+    if len(value) > 80:
+        stem, ext = os.path.splitext(value)
+        keep = max(1, 80 - len(ext[:16]))
+        value = (stem[:keep] or fallback) + ext[:16]
+    return value
+
+
+def _storage_extension(display_name: str) -> str:
+    ext = Path(display_name).suffix.lower()
+    if re.fullmatch(r"\.[a-z0-9]{1,10}", ext) and ext not in IMAGE_EXTENSIONS:
+        return ext
+    return ".bin"
+
+
 class AssetError(ValueError):
     def __init__(self, message: str, status: int = 400):
         super().__init__(message)
@@ -62,15 +84,22 @@ class AssetStore:
         return self.store.snapshot()["secret"]
 
     # -- uploads ---------------------------------------------------------
-    def save_bytes(self, data: bytes) -> dict:
+    def save_bytes(self, data: bytes, filename: str | None = None) -> dict:
         if not data:
-            raise AssetError("图片为空")
+            raise AssetError("文件为空")
         if len(data) > self.max_bytes:
-            raise AssetError(f"图片超过大小限制（最大 {self.max_bytes // (1024 * 1024)} MB）", 413)
+            raise AssetError(f"文件超过大小限制（最大 {self.max_bytes // (1024 * 1024)} MB）", 413)
+        display_name = safe_display_name(filename)
         sniffed = sniff_image(data)
-        if sniffed is None:
-            raise AssetError("仅支持 PNG / JPEG / WebP / GIF 图片")
-        mime, ext = sniffed
+        if sniffed is not None:
+            mime, ext = sniffed
+            kind = "image"
+            if not filename or Path(display_name).suffix.lower() not in IMAGE_EXTENSIONS:
+                display_name = f"image{ext}"
+        else:
+            ext = _storage_extension(display_name)
+            mime = mimetypes.guess_type(display_name)[0] or "application/octet-stream"
+            kind = "file"
         asset_id = secrets.token_hex(12)
         target = self.dir / f"{asset_id}{ext}"
         tmp = self.dir / f".upload.{os.getpid()}.{secrets.token_hex(3)}"
@@ -87,7 +116,10 @@ class AssetStore:
                     os.unlink(tmp)
             except OSError:
                 pass
-        return {"id": asset_id, "mime": mime, "size": len(data), "url": self.asset_url(asset_id)}
+        return {
+            "id": asset_id, "mime": mime, "size": len(data), "url": self.asset_url(asset_id),
+            "name": display_name, "kind": kind,
+        }
 
     def asset_path(self, asset_id: str) -> Path | None:
         if not ASSET_ID_RE.match(asset_id or ""):
@@ -98,7 +130,11 @@ class AssetStore:
         return None
 
     def mime_for(self, path: Path) -> str:
-        return IMAGE_EXTENSIONS.get(path.suffix.lower(), "application/octet-stream")
+        return IMAGE_EXTENSIONS.get(path.suffix.lower()) or mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+
+    @staticmethod
+    def is_image_path(path: Path) -> bool:
+        return path.suffix.lower() in IMAGE_EXTENSIONS
 
     def asset_url(self, asset_id: str) -> str:
         signature = sign_value(self._secret(), "asset", asset_id)

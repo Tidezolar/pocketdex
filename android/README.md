@@ -3,7 +3,7 @@
 PocketDex 的原生 Android 应用壳：首次启动是原生配置页（服务器地址 + 可选的一次性配对码），之后由 WebView 加载服务器下发的 PocketDex 界面，再次启动直接进入应用。界面与 PWA 同源，服务器升级后应用内自动同步；原生层只负责配置、启动与少量桥接。
 
 - 包名：`xyz.tidez.pocketdex`
-- 版本：与仓库根目录 `pocketdex/__init__.py` 的 `VERSION` 保持一致（当前 0.6.1，versionCode 9）
+- 版本：与仓库根目录 `pocketdex/__init__.py` 的 `VERSION` 保持一致（当前 0.7.0，versionCode 10）
 - 系统要求：Android 8.0+（minSdk 26），targetSdk / compileSdk 35
 - 权限：仅 `INTERNET`、`ACCESS_NETWORK_STATE`
 - 依赖：仅 `com.github.mwiede:jsch`（SSH 通道，可选的服务器 SSH 转发）
@@ -30,7 +30,7 @@ PocketDex 的原生 Android 应用壳：首次启动是原生配置页（服务�
 - 首次连接会记住 SSH 主机指纹（TOFU，SHA-256 存于私有 SharedPreferences），之后指纹变化会拒绝连接；清除应用数据可重置。
 - 应用允许明文 `http://`，方便配合 Tailscale / 局域网 / SSH 隧道使用；公网访问请使用 HTTPS。
 - 应用内不能使用浏览器 Web Push，设置页会提示改用 ntfy 推送（需另装 ntfy App）。
-- WebView 已适配文件选择器，输入区可直接选图上传；返回键优先走页面历史（对话 → 首页），在首页再按返回退出；服务器不可达时显示原生错误页，可重试或更换服务器。
+- WebView 已适配文件选择器：v0.7.0 起按网页 `accept` 类型打开系统文档选择器（不限定类型时可选任意文件），输入区可同时选择图片与普通文件附件；返回键优先走页面历史（对话 → 首页），在首页再按返回退出；服务器不可达时显示原生错误页，可重试或更换服务器。
 - 深链：`pocketdex://setup?url=…` 打开配置页并预填地址；`pocketdex://pair?url=…&code=…` 预填地址和配对码并自动连接；带 `ssh_host / ssh_port / ssh_user / ssh_key` 的 `pocketdex://pair?...` 会同时启用 SSH 通道，带 `ssh_target_host / ssh_target_port / ssh_target_user` 时启用跳板机两跳。
 
 ## 工程结构
@@ -84,7 +84,7 @@ keytool -genkeypair -keystore ~/.android/pocketdex-release.jks \
 cd android && ./gradlew assembleRelease
 "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign \
   --ks ~/.android/pocketdex-release.jks --ks-key-alias pocketdex \
-  --out PocketDex-0.6.1.apk app/build/outputs/apk/release/app-release-unsigned.apk
+  --out PocketDex-0.7.0.apk app/build/outputs/apk/release/app-release-unsigned.apk
 ```
 
 ## JS Bridge
@@ -94,7 +94,7 @@ cd android && ./gradlew assembleRelease
 | 方法 | 说明 |
 | --- | --- |
 | `isAndroidApp()` | 恒为 `true` |
-| `getVersion()` | 应用 `versionName`（如 `0.6.1`） |
+| `getVersion()` | 应用 `versionName`（如 `0.7.0`） |
 | `getServerUrl()` | 当前服务器地址 |
 | `openServerSettings()` | 打开原生配置页（更换服务器） |
 | `reload()` | 重新加载当前页面 |

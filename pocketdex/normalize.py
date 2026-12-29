@@ -41,6 +41,18 @@ def thread_status(row: dict) -> tuple[str, list]:
     return "unknown", []
 
 
+def _preview_text(value: str, limit: int) -> str:
+    text = str(value or "")
+    marker = "[已上传附件，请直接读取]"
+    idx = text.rfind(marker)
+    if idx != -1:
+        tail = text[idx + len(marker):].strip()
+        lines = [line for line in tail.splitlines() if line.strip()]
+        if lines and all(line.startswith("@.pocketdex/uploads/") for line in lines):
+            text = text[:idx]
+    return _one_line(text, limit)
+
+
 def thread_summary(row: dict) -> dict:
     kind, flags = thread_status(row)
     cwd = row.get("cwd") or ""
@@ -51,7 +63,7 @@ def thread_summary(row: dict) -> dict:
     return {
         "id": row.get("id") or "",
         "title": str(row.get("name") or "").strip() or "新对话",
-        "preview": _one_line(str(row.get("preview") or ""), 160),
+        "preview": _preview_text(str(row.get("preview") or ""), 160),
         "cwd": cwd,
         "project": project,
         "status": kind,

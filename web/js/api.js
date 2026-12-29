@@ -83,6 +83,17 @@ export const api = {
   dirs: (path) => request('GET', `/api/fs/dirs${path ? `?path=${encodeURIComponent(path)}` : ''}`),
   files: (path) => request('GET', `/api/files?path=${encodeURIComponent(path)}`),
   readFile: (path) => request('GET', `/api/files/read?path=${encodeURIComponent(path)}`),
+  searchFiles: (cwd, q) => request(
+    'GET',
+    `/api/files/search?cwd=${encodeURIComponent(cwd)}&q=${encodeURIComponent(q)}`,
+    { timeout: 12000 },
+  ),
+  skills: (cwd, refresh = false) => request(
+    'GET',
+    `/api/skills?cwd=${encodeURIComponent(cwd)}${refresh ? '&refresh=1' : ''}`,
+    { timeout: 20000 },
+  ),
+  models: (refresh = false) => request('GET', `/api/models${refresh ? '?refresh=1' : ''}`, { timeout: 30000 }),
 
   threads: (cwd) => request('GET', `/api/threads${cwd ? `?cwd=${encodeURIComponent(cwd)}` : ''}`),
   thread: (id) => request('GET', `/api/threads/${encodeURIComponent(id)}`),
@@ -99,13 +110,15 @@ export const api = {
   sendMessage: (id, payload) => request('POST', `/api/threads/${encodeURIComponent(id)}/messages`, { body: payload, timeout: 60000 }),
   interrupt: (id) => request('POST', `/api/threads/${encodeURIComponent(id)}/interrupt`, { body: {} }),
   rename: (id, name) => request('POST', `/api/threads/${encodeURIComponent(id)}/rename`, { body: { name } }),
+  review: (id) => request('POST', `/api/threads/${encodeURIComponent(id)}/review`, { body: {}, timeout: 60000 }),
+  compact: (id) => request('POST', `/api/threads/${encodeURIComponent(id)}/compact`, { body: {}, timeout: 60000 }),
 
   approvals: (threadId) => request('GET', `/api/approvals${threadId ? `?thread_id=${encodeURIComponent(threadId)}` : ''}`),
   resolveApproval: (id, decision) => request('POST', `/api/approvals/${encodeURIComponent(id)}`, { body: { decision } }),
 
   upload: (file) => {
     const form = new FormData();
-    form.append('file', file, file.name || 'image');
+    form.append('file', file, file.name || 'file');
     return request('POST', '/api/uploads', { formData: form, timeout: 60000 });
   },
 

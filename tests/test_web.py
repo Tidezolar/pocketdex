@@ -577,6 +577,8 @@ class WebApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertRegex(saved["id"], r"^[a-f0-9]{24}$")
         self.assertEqual(saved["mime"], "image/png")
         self.assertEqual(saved["size"], len(PNG_BYTES))
+        self.assertEqual(saved["kind"], "image")
+        self.assertEqual(saved["name"], "shot.png")
         self.assertTrue(saved["url"].startswith(f"/api/assets/{saved['id']}?sig="))
 
         # Capability URL works without an Authorization header.
@@ -591,12 +593,22 @@ class WebApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status, 404)
             self.assertEqual((await response.json())["error"]["code"], "asset_not_found")
 
-        # Non-image payloads and missing fields are rejected.
-        bad_form = FormData()
-        bad_form.add_field("file", b"hello world", filename="note.txt", content_type="text/plain")
-        async with self.session.post(f"{self.base}/api/uploads", data=bad_form, headers=headers) as response:
-            self.assertEqual(response.status, 400)
-            self.assertEqual((await response.json())["error"]["code"], "asset_error")
+        # Arbitrary (non-image) files are accepted and served as downloads.
+        file_form = FormData()
+        file_form.add_field("file", b"hello world", filename="note.txt", content_type="text/plain")
+        async with self.session.post(f"{self.base}/api/uploads", data=file_form, headers=headers) as response:
+            self.assertEqual(response.status, 201)
+            note = await response.json()
+        self.assertEqual(note["kind"], "file")
+        self.assertEqual(note["name"], "note.txt")
+        self.assertEqual(note["mime"], "text/plain")
+        self.assertEqual(note["size"], len(b"hello world"))
+        async with self.session.get(f"{self.base}{note['url']}") as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.headers["Content-Type"], "application/octet-stream")
+            self.assertIn("attachment", response.headers["Content-Disposition"])
+            self.assertEqual(await response.read(), b"hello world")
+
         no_file = FormData()
         no_file.add_field("other", b"x", filename="x.bin")
         async with self.session.post(f"{self.base}/api/uploads", data=no_file, headers=headers) as response:
@@ -619,6 +631,41 @@ class WebApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(content[0]["text"], "看图")
         self.assertTrue(content[1]["path"].startswith(str(self.state)))
 
+        # Sending a generic file copies it into the project and references it in text.
+        self.codex.add_thread("thr_file_send", str(self.project), "文件发送",
+                              turns=[self.codex.make_turn(text="一")])
+        async with self.session.post(f"{self.base}/api/threads/thr_file_send/messages",
+                                     json={"text": "看附件", "files": [{"id": note["id"], "name": note["name"]}]},
+                                     headers=headers) as response:
+            self.assertEqual(response.status, 201)
+            await response.json()
+        latest_turn = self.codex.threads["thr_file_send"]["turns"][-1]
+        content = latest_turn["items"][0]["content"]
+        self.assertEqual([item["type"] for item in content], ["text"])
+        lines = content[0]["text"].splitlines()
+        self.assertEqual(lines[0], "看附件")
+        self.assertEqual(lines[1], "")
+        self.assertEqual(lines[2], "[已上传附件，请直接读取]")
+        self.assertTrue(lines[3].startswith("@.pocketdex/uploads/"))
+        copied = self.project / lines[3][1:]
+        self.assertTrue(copied.is_file())
+        self.assertEqual(copied.name.endswith("-note.txt"), True)
+        self.assertEqual(copied.read_bytes(), b"hello world")
+
+        # Wrong attachment kinds and too many files are rejected.
+        async with self.session.post(f"{self.base}/api/threads/thr_file_send/messages",
+                                     json={"text": "x", "images": [note["id"]]}, headers=headers) as response:
+            self.assertEqual(response.status, 400)
+            self.assertEqual((await response.json())["error"]["code"], "invalid_image")
+        async with self.session.post(f"{self.base}/api/threads/thr_file_send/messages",
+                                     json={"text": "x", "files": [saved["id"]]}, headers=headers) as response:
+            self.assertEqual(response.status, 400)
+            self.assertEqual((await response.json())["error"]["code"], "invalid_file")
+        async with self.session.post(f"{self.base}/api/threads/thr_file_send/messages",
+                                     json={"text": "x", "files": [note["id"]] * 5}, headers=headers) as response:
+            self.assertEqual(response.status, 400)
+            self.assertEqual((await response.json())["error"]["code"], "too_many_files")
+
         # Signed local-image capability URL.
         local_url = self.assets.local_image_url(str(self.local_image))
         self.assertIsNotNone(local_url)
@@ -633,6 +680,148 @@ class WebApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await response.json())["error"]["code"], "local_image_not_found")
         async with self.session.get(f"{self.base}/api/local-image", params={"path": "/etc/passwd"}) as response:
             self.assertEqual(response.status, 404)
+
+    async def test_composer_menus_skills_search_models_review_compact(self):
+        token, _ = await self.pair()
+        headers = self.bearer(token)
+        self.codex.call_log.clear()
+
+        # Skills list (enabled only, deduplicated, cached).
+        async with self.session.get(f"{self.base}/api/skills", params={"cwd": str(self.project)},
+                                    headers=headers) as response:
+            self.assertEqual(response.status, 200)
+            payload = await response.json()
+        self.assertFalse(payload["cached"])
+        self.assertEqual(payload["count"], 1)
+        self.assertEqual([skill["name"] for skill in payload["skills"]], ["demo-skill"])
+        demo = payload["skills"][0]
+        self.assertEqual(demo["displayName"], "Demo Skill")
+        self.assertEqual(demo["shortDescription"], "演示技能")
+        self.assertEqual(demo["scope"], "user")
+        self.assertEqual(demo["path"], "/home/test/.agents/skills/demo-skill/SKILL.md")
+        async with self.session.get(f"{self.base}/api/skills", params={"cwd": str(self.project)},
+                                    headers=headers) as response:
+            cached = await response.json()
+        self.assertTrue(cached["cached"])
+        self.assertEqual(cached["count"], 1)
+        self.assertEqual(sum(1 for call in self.codex.call_log if call["method"] == "skills/list"), 1)
+        async with self.session.get(f"{self.base}/api/skills",
+                                    params={"cwd": str(self.project), "refresh": "1"}, headers=headers) as response:
+            refreshed = await response.json()
+        self.assertFalse(refreshed["cached"])
+        self.assertEqual(sum(1 for call in self.codex.call_log if call["method"] == "skills/list"), 2)
+        async with self.session.get(f"{self.base}/api/skills", params={"cwd": str(self.outside)},
+                                    headers=headers) as response:
+            self.assertEqual(response.status, 403)
+
+        # Project file search: files and directories, capped/sanitized, outside cwd rejected.
+        async with self.session.get(f"{self.base}/api/files/search",
+                                    params={"cwd": str(self.project), "q": "harness"}, headers=headers) as response:
+            self.assertEqual(response.status, 200)
+            found = await response.json()
+        self.assertEqual(found["query"], "harness")
+        self.assertEqual([(item["name"], item["path"], item["type"]) for item in found["files"]],
+                         [("harness.py", "src/harness.py", "file")])
+        self.assertFalse(found["truncated"])
+        async with self.session.get(f"{self.base}/api/files/search",
+                                    params={"cwd": str(self.project), "q": "mod"}, headers=headers) as response:
+            dirs = await response.json()
+        self.assertEqual(dirs["files"][0]["name"], "models")
+        self.assertEqual(dirs["files"][0]["type"], "dir")
+        async with self.session.get(f"{self.base}/api/files/search",
+                                    params={"cwd": str(self.project), "q": ""}, headers=headers) as response:
+            empty = await response.json()
+        self.assertEqual(empty["files"], [])
+        async with self.session.get(f"{self.base}/api/files/search",
+                                    params={"cwd": str(self.outside), "q": "a"}, headers=headers) as response:
+            self.assertEqual(response.status, 403)
+
+        # Models list: visible entries only, cached, default and efforts preserved.
+        async with self.session.get(f"{self.base}/api/models", headers=headers) as response:
+            self.assertEqual(response.status, 200)
+            models = await response.json()
+        self.assertFalse(models["cached"])
+        self.assertEqual(models["default"], "gpt-demo")
+        self.assertEqual([model["id"] for model in models["models"]], ["gpt-demo", "gpt-fast"])
+        self.assertEqual([option["effort"] for option in models["models"][0]["reasoningEfforts"]],
+                         ["low", "medium", "high"])
+        self.assertTrue(models["models"][0]["isDefault"])
+        async with self.session.get(f"{self.base}/api/models", headers=headers) as response:
+            cached_models = await response.json()
+        self.assertTrue(cached_models["cached"])
+        self.assertEqual(sum(1 for call in self.codex.call_log if call["method"] == "model/list"), 1)
+
+        # Skill input + model/effort overrides flow into the turn request.
+        skill_file = self.home / "skills" / "demo-skill" / "SKILL.md"
+        skill_file.parent.mkdir(parents=True)
+        skill_file.write_text("# demo\n", encoding="utf-8")
+        self.codex.call_log.clear()
+        async with self.session.post(f"{self.base}/api/threads/thr_web_1/messages", json={
+            "text": "/demo-skill 帮我检查",
+            "skills": [{"name": "demo-skill", "path": str(skill_file)}],
+            "model": "gpt-demo", "effort": "high",
+        }, headers=headers) as response:
+            self.assertEqual(response.status, 201)
+            await response.json()
+        content = self.codex.threads["thr_web_1"]["turns"][-1]["items"][0]["content"]
+        self.assertEqual([item["type"] for item in content], ["text", "skill"])
+        self.assertEqual(content[1], {"type": "skill", "name": "demo-skill", "path": str(skill_file.resolve())})
+        turn_start = next(call for call in self.codex.call_log if call["method"] == "turn/start")
+        self.assertEqual(turn_start["params"]["model"], "gpt-demo")
+        self.assertEqual(turn_start["params"]["effort"], "high")
+
+        # New thread forwards the selected model to thread/start and turn/start.
+        self.codex.call_log.clear()
+        async with self.session.post(f"{self.base}/api/threads/new/messages", json={
+            "text": "新对话模型", "cwd": str(self.project), "model": "gpt-fast", "effort": "low",
+        }, headers=headers) as response:
+            self.assertEqual(response.status, 201)
+            await response.json()
+        start_call = next(call for call in self.codex.call_log if call["method"] == "thread/start")
+        self.assertEqual(start_call["params"]["model"], "gpt-fast")
+        new_turn = next(call for call in self.codex.call_log if call["method"] == "turn/start")
+        self.assertEqual(new_turn["params"]["model"], "gpt-fast")
+        self.assertEqual(new_turn["params"]["effort"], "low")
+
+        # Invalid model/effort/skill values are rejected.
+        async with self.session.post(f"{self.base}/api/threads/thr_web_1/messages",
+                                     json={"text": "x", "model": "bad model!"}, headers=headers) as response:
+            self.assertEqual(response.status, 400)
+            self.assertEqual((await response.json())["error"]["code"], "invalid_model")
+        async with self.session.post(f"{self.base}/api/threads/thr_web_1/messages",
+                                     json={"text": "x", "effort": "HIGH!"}, headers=headers) as response:
+            self.assertEqual(response.status, 400)
+            self.assertEqual((await response.json())["error"]["code"], "invalid_effort")
+        outside_skill = self.outside / "SKILL.md"
+        outside_skill.write_text("# bad\n", encoding="utf-8")
+        async with self.session.post(f"{self.base}/api/threads/thr_web_1/messages",
+                                     json={"text": "x", "skills": [{"name": "bad", "path": str(outside_skill)}]},
+                                     headers=headers) as response:
+            self.assertEqual(response.status, 400)
+            self.assertEqual((await response.json())["error"]["code"], "invalid_skill")
+
+        # Review & compact actions on a fresh thread.
+        self.codex.add_thread("thr_menu_idle", str(self.project), "菜单操作", turns=[self.codex.make_turn(text="一")])
+        self.codex.add_thread("thr_menu_compact", str(self.project), "压缩测试", turns=[self.codex.make_turn(text="二")])
+        async with self.session.post(f"{self.base}/api/threads/thr_menu_idle/review", headers=headers) as response:
+            self.assertEqual(response.status, 201)
+            reviewed = await response.json()
+        self.assertEqual(reviewed["action"], "started")
+        self.assertEqual(reviewed["thread_id"], "thr_menu_idle")
+        self.assertTrue(reviewed["turn_id"])
+        review_call = next(call for call in self.codex.call_log if call["method"] == "review/start")
+        self.assertEqual(review_call["params"]["target"], {"type": "uncommittedChanges"})
+        self.assertEqual(review_call["params"]["delivery"], "inline")
+        async with self.session.post(f"{self.base}/api/threads/thr_menu_idle/review", headers=headers) as response:
+            self.assertEqual(response.status, 409)
+            self.assertEqual((await response.json())["error"]["code"], "turn_active")
+        async with self.session.post(f"{self.base}/api/threads/thr_menu_idle/compact", headers=headers) as response:
+            self.assertEqual(response.status, 409)
+            self.assertEqual((await response.json())["error"]["code"], "turn_active")
+        async with self.session.post(f"{self.base}/api/threads/thr_menu_compact/compact", headers=headers) as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(await response.json(), {"ok": True, "thread_id": "thr_menu_compact"})
+        self.assertTrue(any(call["method"] == "thread/compact/start" for call in self.codex.call_log))
 
     async def test_notifications_api(self):
         token, _ = await self.pair()

@@ -1,6 +1,6 @@
 # PocketDex 设计说明
 
-本文记录 PocketDex v0.6.1 的结构、数据模型、接口与安全边界，供二次开发和排查问题参考。面向使用者的安装与部署步骤见 [README](../README.md)。
+本文记录 PocketDex v0.7.0 的结构、数据模型、接口与安全边界，供二次开发和排查问题参考。面向使用者的安装与部署步骤见 [README](../README.md)。
 
 ## 1. 目标与边界
 
@@ -39,8 +39,8 @@
 | `events.py` | 进程内发布/订阅总线，给每个 WebSocket 连接一个有界队列；队列满时丢弃最旧事件，慢客户端不会阻塞桥接。 |
 | `app_server.py` | app-server JSON-RPC 客户端：校验 socket 属主与类型、自动重连、请求超时；对客户端未实现的服务端请求按失败关闭处理。 |
 | `normalize.py` | 把线程、轮次、item 以及流式 delta 归一成稳定的前端块模型（文本、推理、命令、文件变更、搜索、计划等）。 |
-| `assets.py` | 上传图片与模型本地图片的存储、去重、类型/大小校验、签名 URL 校验。 |
-| `bridge.py` | 核心业务：项目、线程列表/详情/历史分页、发送、steer、中断、重命名、审批、完成监控与通知去重；服务器文件列表与只读文件读取（限用户主目录）。 |
+| `assets.py` | 上传资产（图片与普通文件）的存储、去重、内容嗅探、安全文件名、类型/大小校验、签名 URL 校验；普通文件固定按附件下载。 |
+| `bridge.py` | 核心业务：项目、线程列表/详情/历史分页、发送、steer、中断、重命名、审批、完成监控与通知去重；服务器文件列表、文件搜索（供 `@` 菜单）、技能/模型列表缓存、审查与上下文压缩、普通文件复制到项目 `.pocketdex/uploads/`、发送时携带技能与模型/推理强度覆盖（限用户主目录）。 |
 | `notifications.py` | Web Push 订阅与发送、ntfy 发布、测试通知；完成通知带摘要与跳转链接。 |
 | `web.py` | 路由、鉴权中间件、Origin 校验、安全响应头、WebSocket、静态 PWA。 |
 | `cli.py` | `serve` / `pair` / `devices` / `doctor`；手机可达地址推断（`suggest_base_urls`）、一键配对链接生成（`pair_link`）与配对目标打印（`print_pair_targets`）。 |
@@ -48,7 +48,7 @@
 前端要点：
 
 - `web/js/app.js` 负责启动、登录态检查、WebSocket 生命周期与全局连接状态条。
-- `web/js/pages/chat.js` 负责消息流合并（按 item id 更新块）、流式节流渲染、向上滚动分页、附件上传、审批弹层、中断/steer、重命名。
+- `web/js/pages/chat.js` 负责消息流合并（按 item id 更新块）、流式节流渲染、向上滚动分页、附件上传（图片缩略图与普通文件 chip）、审批弹层、中断/steer、重命名；v0.7.0 增加输入区弹层菜单：`/` 触发快捷命令与技能列表、`@` 防抖搜索项目文件、`/model` 模型与推理强度选择弹层，支持键盘与触控，组件卸载时清理计时器与事件监听；用户消息中的内部附件引用块与线程摘要会还原为干净的文件标签。
 - `web/js/pages/files.js` 提供服务器文件浏览器（`#/files?path=`）与文件查看页（`#/file?path=`）：目录列表、Markdown / 文本代码 / 图片预览、视频与音频内嵌播放、PDF/二进制「打开 / 下载」外部打开、所在目录跳转；首页右上角与项目页「文件」按钮是入口。目录列表在会话内缓存并后台静默刷新，返回目录时恢复滚动位置。
 - `bridge.list_files` 使用 `os.scandir` 读取目录，先按「目录优先、名称不区分大小写」排序，再只对前 500 项执行 `stat()` 组装返回数据；普通文件不逐项 `resolve()`，仅符号链接会解析并校验是否仍在用户主目录内。
 - `web/js/markdown.js` 使用本地 vendor（marked + DOMPurify + highlight.js），在严格 CSP 下渲染 Markdown 与 GFM 表格，并增强代码块复制、图片预览；对话中的本地文档链接（绝对路径、相对工作目录、`file://`）会改写为应用内 `#/file?path=` 路由，文件查看页内的相对链接按当前文件所在目录解析。
@@ -96,16 +96,21 @@ assets/        上传图片与缓存的本地图片
 | `GET /api/fs/dirs?path=` | 服务器目录浏览（受限于用户家目录与已配置目录）。 |
 | `GET /api/files?path=` | 服务器目录列表：返回非隐藏的目录与文件条目（名称、绝对路径、类型、大小、修改时间），限制在用户主目录内，最多 500 项。 |
 | `GET /api/files/read?path=` | 只读查看服务器文件：返回 `kind`（`dir` / `markdown` / `text` / `image` / `video` / `audio` / `pdf` / `binary`）、最多前 512 KB 文本内容或签名 URL；路径解析后必须位于用户主目录且属主匹配。 |
+| `GET /api/files/search?cwd=&q=` | 项目文件模糊搜索（供 `@` 菜单）：调用 app-server `fuzzyFileSearch`，只返回相对项目目录路径、文件名与匹配类型，最多 30 项；`cwd` 必须是安全目录。 |
+| `GET /api/skills?cwd=&refresh=1` | 当前项目可用技能列表（`skills/list`），按启用状态过滤并去重，缓存 120 秒，支持 `refresh=1` 强制刷新。 |
+| `GET /api/models?refresh=1` | 可用模型与推理强度列表（`model/list`），缓存 300 秒，返回默认模型与各模型支持的 effort。 |
 | `GET /api/threads?cwd=&cursor=&limit=` | 线程列表（按项目目录过滤、分页）。 |
 | `GET /api/threads/{tid}` | 线程详情与状态。 |
 | `GET /api/threads/{tid}/turns?cursor=&limit=&lite=` | 历史轮次分页，返回 `items` 与 `next_cursor`（游标原样透传给 app-server）。`lite=1` 时命令输出先置空并带 `output_deferred`，推理条目省略原始正文，用于加快首屏加载；不传 `lite` 保持旧客户端兼容。 |
 | `GET /api/threads/{tid}/items/{item_id}?turn_id=` | 按轮次与步骤编号获取单个步骤的完整详情（展开命令卡时按需拉取完整输出）；不存在的步骤返回 404。 |
-| `POST /api/threads/{tid}/messages` | 发送消息：空闲时启动新轮次，运行中则作为补充要求（steer）；支持文本与已上传图片。 |
+| `POST /api/threads/{tid}/messages` | 发送消息：空闲时启动新轮次，运行中则作为补充要求（steer）；支持文本、已上传图片、普通文件（`files:[{id,name}]`，最多 4 个）、技能（`skills:[{name,path}]`，最多 4 个）以及可选的 `model` / `effort` 覆盖（仅启动新轮次时生效）。普通文件先复制到项目目录 `.pocketdex/uploads/<时间戳>-<随机>-<安全文件名>`，并在消息末尾追加 `@` 引用；图片走 `localImage`，技能作为结构化 `skill` input；`.pocketdex/` 自动写入项目 `.git/info/exclude`。 |
 | `POST /api/threads/{tid}/interrupt` | 中断当前轮次。 |
 | `POST /api/threads/{tid}/rename` | 重命名线程。 |
+| `POST /api/threads/{tid}/review` | 对当前工作区启动 Codex 审查（`review/start`）。 |
+| `POST /api/threads/{tid}/compact` | 压缩当前线程上下文（`thread/compact/start`）。 |
 | `GET /api/approvals` / `POST /api/approvals/{id}` | 待处理审批列表 / 提交决定（允许或拒绝）。 |
-| `POST /api/uploads` | 上传图片（multipart），返回资产 id 与签名 URL。 |
-| `GET /api/assets/{id}?sig=…` | 读取上传资产（签名 URL）。 |
+| `POST /api/uploads` | 上传任意文件（multipart，受 `max_upload_bytes` 限制），返回资产 id、签名 URL、原始安全文件名与 `kind`（`image` / `file`）；图片按内容嗅探识别，非图片文件固定保存为普通文件资产。 |
+| `GET /api/assets/{id}?sig=…` | 读取上传资产（签名 URL）：图片内联返回，普通文件以 `application/octet-stream` + `Content-Disposition: attachment` 返回。 |
 | `GET /api/local-image?path=…&sig=…` | 读取 Codex 生成的本地图片（签名绑定路径）。 |
 | `GET /api/local-file?path=…&sig=…` | 读取用户主目录内的文件原始内容（签名绑定路径，供视频/音频播放与 PDF/二进制外部打开或下载）。 |
 | `GET /api/notifications/status` | Web Push 订阅数、VAPID 公钥、ntfy 配置状态。 |
@@ -121,7 +126,7 @@ assets/        上传图片与缓存的本地图片
 连接 `GET /api/ws`，令牌可通过 `Authorization: Bearer`、`Sec-WebSocket-Protocol: pocketdex.v1, token.<token>` 或 `?token=` 传递。连接后服务端先发 `hello`：
 
 ```json
-{"type":"hello","app":"pocketdex","version":"0.6.1","protocol":1,"app_server_connected":true,"server_time":1730000000.0}
+{"type":"hello","app":"pocketdex","version":"0.7.0","protocol":1,"app_server_connected":true,"server_time":1730000000.0}
 ```
 
 客户端可发送 `{"type":"ping"}`，服务端回 `{"type":"pong","ts":…}`。其余为服务端推送事件，前端按 `type` 分发：
@@ -141,7 +146,7 @@ assets/        上传图片与缓存的本地图片
 ## 6. 对话与通知流程
 
 1. **打开对话**：`GET /api/threads/{tid}` 取线程详情，`GET /api/threads/{tid}/turns?limit=8&lite=1` 取最近轮次；历史接口响应在客户端支持时由中间件做 gzip 压缩，命令输出通过 `GET /api/threads/{tid}/items/{item_id}?turn_id=` 在展开卡片时按需拉取。向上滚动时带 `next_cursor` 继续取更早轮次。归一化后的块渲染为 Markdown / 代码块 / 表格 / 图片 / 命令卡 / 搜索卡 / 推理块；同一轮内分散的 reasoning 条目合并为一张折叠卡（默认只显示「思考过程 · N 步」，展开显示去重后的步骤列表），折叠的工具卡不提前生成正文 DOM，首屏块列表一次性挂载。
-2. **发送**：空闲时 `POST messages` 启动新轮次，前端从 `item.delta` 流式追加；运行中发送同一接口会转成 `turn/steer`，提示“补充要求，引导当前任务”。若轮次在该过程中结束，返回 `409 steer_failed`，前端提示重试。
+2. **发送**：空闲时 `POST messages` 启动新轮次，前端从 `item.delta` 流式追加；运行中发送同一接口会转成 `turn/steer`，提示“补充要求，引导当前任务”。若轮次在该过程中结束，返回 `409 steer_failed`，前端提示重试。普通文件先复制到项目 `.pocketdex/uploads/` 并追加 `@` 引用；技能作为结构化 `skill` input 发送；选择模型后随新轮次传入 `model` / `effort`，运行中 steer 不携带模型覆盖。
 3. **中断**：`POST interrupt` 后由事件流送达 `turn.completed`（状态 `interrupted`），界面标注“已中断”。
 4. **后台完成监控**：服务启动时把已有终态轮次记为基线（不重复通知）；之后每 `poll_interval` 秒只检查 `updatedAt` 变化且存在运行中轮次的线程，轮次转为终态时发通知，用 `threadId:turnId` 去重并持久化。通知内容包含线程标题、状态与 `notify_excerpt` 长度的摘要；`public_url` 存在时附绝对跳转链接。
 5. **推送**：Web Push 走 VAPID（RFC 8291 加密），失效订阅（404/410）自动清理；ntfy 走 HTTP 发布，可带 Bearer 令牌。推送失败只记日志，不影响对话。
@@ -150,8 +155,8 @@ assets/        上传图片与缓存的本地图片
 
 - 默认只绑定 `127.0.0.1`；远程访问交给 Tailscale / WireGuard / nginx+HTTPS / SSH 隧道，公网暴露需要额外 HTTPS。
 - 配对码一次性、默认 10 分钟过期；配对失败按来源限流；设备令牌只在配对响应中出现一次，服务端仅存哈希；撤销即时生效。
-- 图片等资源不使用会话令牌，而是使用能力 URL：资产 id 不可枚举，`sig = HMAC(secret, 资产或规范化路径)`；签名长度固定校验，路径必须是规范化后的真实路径。
-- 请求体大小上限：上传受 `max_upload_bytes` 限制，WebSocket 单条消息 1 MB。
+- 上传资产与模型图片等资源不使用会话令牌，而是使用能力 URL：资产 id 不可枚举，`sig = HMAC(secret, 资产或规范化路径)`；签名长度固定校验，路径必须是规范化后的真实路径。普通文件资产固定按 `application/octet-stream` 附件下载，不内联为图片或脚本。
+- 请求体大小上限：上传受 `max_upload_bytes` 限制（单条消息最多 8 张图片、4 个普通文件、4 个技能），WebSocket 单条消息 1 MB。
 - 响应头：严格 CSP（`script-src 'self'`，无内联脚本；`img-src 'self' data:`）、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`Permissions-Policy`、`/api/*` `Cache-Control: no-store`。
 - 连接 app-server 前检查 socket 属主为当前用户且为 Unix socket；未实现的服务端请求一律拒绝，避免被恶意或异常消息引导。
 
@@ -178,7 +183,7 @@ assets/        上传图片与缓存的本地图片
 | 组件 | 职责 |
 | --- | --- |
 | `SetupActivity` | 桌面启动入口，同时响应 `pocketdex://setup`、`pocketdex://pair` 深链与「更换服务器」。表单填写服务器地址（可省略 `http://`，`ServerConfig.normalizeBaseUrl` 规范化）与可选 8 位配对码；右上角「粘贴」会把剪贴板内容交给 `applyPairLink()`：识别 `pocketdex://pair?url=…&code=…` 与 `http(s)://host:port/#/pair?code=…` 两种服务器打印的配对链接，自动填入地址与配对码并直接发起连接；不是配对链接时按纯文本填入地址框。点「连接服务器」后请求 `GET /api/health`（连接 6 秒 / 读取 8 秒超时）确认服务可达，保存地址与待用配对码后进入 `MainActivity`。已配置地址时从桌面启动会直接进入应用；深链 `pair?url=…&code=…` 预填并自动连接，`setup?url=…` 只预填地址。v0.4.0 增加 SSH 模式（复选框 + 网关地址 / 端口 / 用户名 / 密码 / 密钥状态）：`applyPairLink()` 识别带 `ssh_host` 的 `pocketdex://pair` 链接，解码 `ssh_key`（URL-safe Base64 的 PEM 私钥）、填好网关与用户名并自动勾选 SSH 模式；`attemptConnect()` 在 SSH 模式下先 `SshTunnel.ensureStarted()` 再探测 `http://127.0.0.1:<localPort>/api/health`，成功后把 SSH 配置与地址写入 `ServerConfig`。v0.5.0 在 SSH 区块新增「目标服务器」（主机 / 端口）与「目标服务器 SSH 用户名」字段：`applyPairLink()` 解析 `ssh_target_host / ssh_target_port / ssh_target_user`（缺失则清空），目标用户名留空时回退到网关用户名，目标端口留空默认 22，非数字或越界给出校验提示；成功后状态提示「（SSH 通道 · 经跳板机）」。 |
-| `MainActivity` | 全屏 WebView 容器：开启 JavaScript / DOM Storage / Database，关闭文件与 content 访问，UA 追加 `PocketDexAndroid/<version>`；启动时加载 `baseUrl + "/"`，若存在一次性待用配对码则改为加载 `/#/pair?code=…`（读出即清除），由 PWA 配对页预填写入。同源导航留在 WebView，其他 http(s) 链接交给系统浏览器；主文档加载失败或 HTTP ≥ 400 时显示原生错误页（重试 / 更换服务器）；返回键在 `canGoBack()` 时走页面历史；实现 `onShowFileChooser`（强制 `image/*`，支持多选）供输入区选图；向页面注入 `window.PocketDexAndroid` JS Bridge。v0.4.0 在 `ServerConfig.isSshEnabled()` 时先经 `startTunnel()` 建好隧道再加载页面；错误页重试、从后台回到前台发现隧道断开时自动重连；Activity finishing 时 `SshTunnel.stop()`。v0.5.0 把 `ssh_target_*` 传给 `SshTunnel.ensureStarted(...)`，错误页在两跳时同时显示目标服务器。 |
+| `MainActivity` | 全屏 WebView 容器：开启 JavaScript / DOM Storage / Database，关闭文件与 content 访问，UA 追加 `PocketDexAndroid/<version>`；启动时加载 `baseUrl + "/"`，若存在一次性待用配对码则改为加载 `/#/pair?code=…`（读出即清除），由 PWA 配对页预填写入。同源导航留在 WebView，其他 http(s) 链接交给系统浏览器；主文档加载失败或 HTTP ≥ 400 时显示原生错误页（重试 / 更换服务器）；返回键在 `canGoBack()` 时走页面历史；实现 `onShowFileChooser`（v0.7.0 起读取网页 `accept` 类型：无类型时用 `*/*`，多类型传入 `EXTRA_MIME_TYPES`，选择器标题「选择文件」，因此可选择图片或任意普通文件）；向页面注入 `window.PocketDexAndroid` JS Bridge。v0.4.0 在 `ServerConfig.isSshEnabled()` 时先经 `startTunnel()` 建好隧道再加载页面；错误页重试、从后台回到前台发现隧道断开时自动重连；Activity finishing 时 `SshTunnel.stop()`。v0.5.0 把 `ssh_target_*` 传给 `SshTunnel.ensureStarted(...)`，错误页在两跳时同时显示目标服务器。 |
 | `SshTunnel` | 可选的 SSH 隧道（JSch 2.28.10）：单跳时按 `ServerConfig` 的 SSH 配置登录网关，并用 `setPortForwardingL("127.0.0.1", localPort, "127.0.0.1", 8790)` 转发到服务器 PocketDex 端口；v0.5.0 两跳时先建立跳板机会话并用 `setPortForwardingL("127.0.0.1", 0, targetHost, targetPort)` 自动分配本地桥接端口，再建立到 `127.0.0.1:<bridgePort>` 的目标会话并在其上把 `127.0.0.1:<localPort>` 转发到 `127.0.0.1:8790`（同一受限密钥同时认证跳板机与目标）；同一参数下复用已有会话，参数变化/退出时关闭（先目标后跳板机）；`setServerAliveInterval(15s)`、`CountMax=3` 检测断网；TOFU 方式用 `HostKeyRepository` 校验主机指纹（按主机首次记录 SHA-256 于 SharedPreferences，变化即拒绝）；`describeError()` 把常见 JSch 异常转成中文提示。 |
 | `ServerConfig` | `SharedPreferences`（文件名 `pocketdex`）保存 `base_url`、一次性 `pending_pair_code`、`last_version`，以及 v0.4.0 的 SSH 配置：`ssh_enabled`、`ssh_host`、`ssh_port`、`ssh_user`、`ssh_password`、`ssh_key`（PEM 私钥）、`ssh_local_port`（默认 18790）和按主机保存的主机指纹 `ssh_host_key_<host>`；v0.5.0 增加 `ssh_target_host`、`ssh_target_port`、`ssh_target_user`（空 / 0 表示单跳）；提供 `normalizeBaseUrl` 与同源判断 `originOf`。设备令牌仍由 PWA 保存在 WebView 的 `localStorage` 中，原生层不读取、不保存令牌。 |
 
@@ -226,3 +231,33 @@ JS Bridge（`window.PocketDexAndroid`，由 `web/js/pages/settings.js` 调用）
 - `SshTunnel`：JSch 2.28.10，`addIdentity("pocketdex", pemBytes, null, null)` 或 `setPassword()`；`StrictHostKeyChecking=yes` + 自定义 `HostKeyRepository` 实现 TOFU（按主机记录 SHA-256 指纹到 `ssh_host_key_<host>`，首次见到即记录，之后不一致返回 CHANGED）；单跳时在 `session` 上 `setPortForwardingL("127.0.0.1", localPort, "127.0.0.1", 8790)`。两跳（`targetHost` 非空且 `targetPort>0`）：先打开到跳板机的 `jumpSession`，在跳板机会话上 `setPortForwardingL("127.0.0.1", 0, targetHost, targetPort)` 让 JSch 自动分配本地桥接端口 `bridgePort`（JSch 的 `direct-tcpip` 通道），再打开到 `127.0.0.1:<bridgePort>` 的 `session`（目标会话，`hostKeyId` 用 `targetHost`），最后在目标会话上 `setPortForwardingL("127.0.0.1", localPort, "127.0.0.1", 8790)`；同一把受限密钥用于跳板机与目标认证。`setServerAliveInterval(15000)`、`setServerAliveCountMax(3)`；`ensureStarted()` 按 gateway + target + localPort + 凭据哈希签名复用已连会话，参数变化时先断开再新建；`stop()` 先断目标会话再断跳板机会话；`describeError()` 把认证失败、超时、主机密钥变化、端口占用、`administratively prohibited` / `open failed`（跳板机未授权转发）等转为中文提示。
 - `MainActivity`：启动（`loadStartUrl()`）、错误页「重试」、从后台回前台发现隧道已断（`onResume`）时在后台线程 `startTunnel()` 重连（传 gateway + target 参数）；`onDestroy()` 仅在 `isFinishing()` 时 `SshTunnel.stop()` 释放本地端口；错误页附加显示当前 SSH 网关 `user@host:port`（两跳时同时显示目标服务器）。
 - 存储与安全：SSH 配置与 PEM 私钥存于应用私有 `SharedPreferences`（`pocketdex`），WebView 只访问 `http://127.0.0.1:<localPort>`；配对链接含仅可端口转发的私钥，应视同密码保管；应用仍仅申请 `INTERNET` 与 `ACCESS_NETWORK_STATE` 权限。
+
+## 13. 输入区菜单与通用附件（v0.7.0）
+
+目标是让手机输入区尽量贴近桌面端 Codex：能上传任意文件、用 `/` 调出快捷命令与技能、用 `@` 引用项目文件；同时避免在移动端引入高开销能力（例如不做完整文件树面板、不做流式全文搜索），只保留高频且轻量的交互。
+
+**后端**
+
+- 上传：`POST /api/uploads` 接收任意文件；`AssetStore.save_bytes(data, filename)` 按内容嗅探图片，非图片（包括伪装成图片后缀的二进制）按普通文件保存并使用安全文件名，返回 `kind: "file"`；普通资产读取时固定 `application/octet-stream` + `Content-Disposition: attachment`。单文件大小仍受 `max_upload_bytes` 限制。
+- 发送：`POST /api/threads/{tid}/messages` 新增 `files`（`[{id,name}]`，≤ 4）、`skills`（`[{name,path}]`，≤ 4）、`model`、`effort`。`Bridge.send_message` 启动新轮次时把普通文件复制到项目目录的 `.pocketdex/uploads/<YYYYMMDD-HHMMSS>-<4位随机>-<安全文件名>`，并向文本末尾追加：
+  ```text
+  [已上传附件，请直接读取]
+  @.pocketdex/uploads/<...>-<原文件名>
+  ```
+  同时把 `.pocketdex/` 追加到项目 `.git/info/exclude`（若存在 `.git`）；技能作为 app-server 的结构化 `skill` input 发送（校验技能路径位于允许目录）；`model` / `effort` 随 `thread/start` 或 `turn/start` 传入，运行中 steer 不携带模型覆盖。
+- 菜单数据：`GET /api/files/search?cwd=&q=` 调用 `fuzzyFileSearch`，返回最多 30 项相对路径，`cwd` 经过安全目录校验；`GET /api/skills?cwd=&refresh=1` 缓存 120 秒并在返回前过滤禁用项与去重；`GET /api/models?refresh=1` 缓存 300 秒。缓存按进程内保存，`refresh=1` 强制刷新。
+- 命令：`POST /api/threads/{tid}/review` 调用 `review/start` 并把线程标记为运行中；`POST /api/threads/{tid}/compact` 调用 `thread/compact/start`。两者在无对话或任务运行中时由前端禁用并提示原因。
+- 展示清理：`normalize.thread_summary` 的预览会移除末尾内部附件引用块；前端渲染用户消息时同样剥离该引用块并还原为文件 chip，显示原始文件名（去掉时间戳与随机前缀）。
+
+**前端（`web/js/pages/chat.js`）**
+
+- 附件：最多 8 个附件、其中普通文件最多 4 个、单文件 10 MB；图片显示缩略图，普通文件显示文件 chip；发送 payload 携带 `images`、`files`、`skills`、`model`、`effort`。
+- `/` 菜单：展示 `/model`、`/review`、`/compact`、`/mention` 与按项目懒加载的技能列表（首次打开时才请求），可继续输入过滤（如 `/pdf` 过滤技能并选中）。`/model` 打开模型与推理强度弹层，模型列表限高 `min(42vh, 340px)` 内部滚动，使推理强度与底部按钮始终可见；选中后输入区显示模型 pill，下一条新轮次生效。
+- `@` 菜单：检测到 `@` 前缀后 160ms 防抖请求文件搜索，用请求序列号丢弃过期响应；最多显示 30 项，选中插入 `@相对路径`。
+- 交互：菜单支持点击、键盘上下 / Enter / Tab / Esc，点击菜单外部关闭；根节点监听在组件卸载时移除，空闲与运行中状态决定 `/review`、`/compact` 是否可用。
+- 缓存：`web/sw.js` 的缓存版本更新为 `pocketdex-v0.7.0`，前端文件有所变更。
+
+**验证**
+
+- `tests/fake_codex.py` 补充 `skills/list`、`model/list`、`fuzzyFileSearch`、`review/start`、`thread/compact/start` 的假 RPC；`tests/test_web.py` 新增 `test_composer_menus_skills_search_models_review_compact`，覆盖搜索、技能、模型、技能与普通文件发送、审查与压缩；`tests/test_normalize_assets.py` 覆盖普通文件上传与线程预览清理；167 上 108 项测试全部通过。
+- 实机验证：167 上 live API 确认技能列表 115 项、搜索返回 30 项、模型 9 个；MuMu 模拟器覆盖 `/` 命令与技能过滤、`/model` 选择、`@` 搜索与插入、Android 文件选择器选择 `probe-note.txt` 上传并发送、Codex 实际读取 `.pocketdex/uploads/` 附件并回复 `FILE_OK`；另用临时项目验证 `model/effort` 覆盖与 `skill` input 被真实 app-server 接受（测试线程与临时项目随后已删除）。

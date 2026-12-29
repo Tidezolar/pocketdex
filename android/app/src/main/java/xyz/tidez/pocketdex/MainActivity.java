@@ -242,11 +242,35 @@ public class MainActivity extends Activity {
                     intent = new Intent(Intent.ACTION_GET_CONTENT);
                     intent.addCategory(Intent.CATEGORY_OPENABLE);
                 }
-                // The PWA only uploads images; force an image picker for a predictable experience.
-                intent.setType("image/*");
+                // Respect the page's accept attribute; without one, allow any file.
+                java.util.ArrayList<String> mimeTypes = new java.util.ArrayList<>();
+                String[] acceptTypes = params.getAcceptTypes();
+                if (acceptTypes != null) {
+                    for (String raw : acceptTypes) {
+                        if (raw == null) continue;
+                        for (String part : raw.split(",")) {
+                            String value = part.trim();
+                            if (value.isEmpty()) continue;
+                            if (value.startsWith(".")) {
+                                String mapped = android.webkit.MimeTypeMap.getSingleton()
+                                        .getMimeTypeFromExtension(value.substring(1).toLowerCase());
+                                if (mapped != null) value = mapped;
+                            }
+                            if (!mimeTypes.contains(value)) mimeTypes.add(value);
+                        }
+                    }
+                }
+                if (mimeTypes.isEmpty()) {
+                    intent.setType("*/*");
+                } else if (mimeTypes.size() == 1) {
+                    intent.setType(mimeTypes.get(0));
+                } else {
+                    intent.setType("*/*");
+                    intent.putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes.toArray(new String[0]));
+                }
                 intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE);
                 try {
-                    startActivityForResult(Intent.createChooser(intent, "选择图片"), REQUEST_FILE);
+                    startActivityForResult(Intent.createChooser(intent, "选择文件"), REQUEST_FILE);
                     return true;
                 } catch (ActivityNotFoundException e) {
                     pendingFileCallback = null;

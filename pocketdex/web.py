@@ -256,6 +256,20 @@ def create_app(
         raw_path = request.query.get("path") or ""
         return web.json_response(await asyncio.to_thread(bridge.read_file, raw_path))
 
+    async def api_file_search(request: web.Request):
+        cwd = request.query.get("cwd") or ""
+        query = request.query.get("q") or ""
+        return web.json_response(await bridge.search_files(cwd, query))
+
+    async def api_skills(request: web.Request):
+        cwd = request.query.get("cwd") or ""
+        refresh = (request.query.get("refresh") or "").lower() in ("1", "true", "yes")
+        return web.json_response(await bridge.list_skills(cwd, refresh=refresh))
+
+    async def api_models(request: web.Request):
+        refresh = (request.query.get("refresh") or "").lower() in ("1", "true", "yes")
+        return web.json_response(await bridge.list_models(refresh=refresh))
+
     # -- threads ---------------------------------------------------------
     async def api_threads(request: web.Request):
         cwd = request.query.get("cwd") or None
@@ -289,8 +303,14 @@ def create_app(
         payload = await read_json(request)
         text = payload.get("text") if isinstance(payload.get("text"), str) else ""
         images = payload.get("images") if isinstance(payload.get("images"), list) else []
+        files = payload.get("files") if isinstance(payload.get("files"), list) else []
+        skills = payload.get("skills") if isinstance(payload.get("skills"), list) else []
+        model = payload.get("model") if isinstance(payload.get("model"), str) else None
+        effort = payload.get("effort") if isinstance(payload.get("effort"), str) else None
         cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) else None
-        result = await bridge.send_message(tid, text, images=images, cwd=cwd)
+        result = await bridge.send_message(
+            tid, text, images=images, cwd=cwd, files=files, skills=skills, model=model, effort=effort,
+        )
         return web.json_response(result, status=201)
 
     async def api_thread_interrupt(request: web.Request):
@@ -301,6 +321,14 @@ def create_app(
         tid = request.match_info["tid"]
         payload = await read_json(request)
         return web.json_response(await bridge.rename(tid, str(payload.get("name") or "")))
+
+    async def api_thread_review(request: web.Request):
+        tid = request.match_info["tid"]
+        return web.json_response(await bridge.start_review(tid), status=201)
+
+    async def api_thread_compact(request: web.Request):
+        tid = request.match_info["tid"]
+        return web.json_response(await bridge.compact_thread(tid))
 
     # -- approvals -------------------------------------------------------
     async def api_approvals(request: web.Request):
@@ -320,7 +348,7 @@ def create_app(
         try:
             reader = await request.multipart()
         except AssertionError:
-            raise AssetError("请使用 multipart/form-data 上传图片", 400)
+            raise AssetError("请使用 multipart/form-data 上传文件", 400)
         try:
             while True:
                 part = await reader.next()
@@ -335,8 +363,9 @@ def create_app(
                         break
                     buffer.extend(chunk)
                     if len(buffer) > config.max_upload_bytes:
-                        raise AssetError("图片超过大小限制", 413)
-                result = await asyncio.to_thread(assets.save_bytes, bytes(buffer))
+                        raise AssetError("文件超过大小限制", 413)
+                filename = getattr(part, "filename", None) or "file"
+                result = await asyncio.to_thread(assets.save_bytes, bytes(buffer), filename)
                 return web.json_response(result, status=201)
         finally:
             try:
@@ -350,11 +379,15 @@ def create_app(
         signature = request.query.get("sig") or ""
         path = await asyncio.to_thread(assets.verify_asset, asset_id, signature)
         if path is None:
-            raise BridgeError("图片不存在或链接已失效", 404, "asset_not_found")
-        return web.FileResponse(path, headers={
-            "Content-Type": assets.mime_for(path),
-            "Cache-Control": "private, max-age=31536000, immutable",
-        })
+            raise BridgeError("文件不存在或链接已失效", 404, "asset_not_found")
+        is_image = assets.is_image_path(path)
+        filename = quote(path.name, safe="")
+        headers = {
+            "Content-Type": assets.mime_for(path) if is_image else "application/octet-stream",
+            "Content-Disposition": f"{'inline' if is_image else 'attachment'}; filename*=UTF-8''{filename}",
+            "Cache-Control": "private, max-age=31536000, immutable" if is_image else "private, max-age=3600",
+        }
+        return web.FileResponse(path, headers=headers)
 
     async def api_local_image(request: web.Request):
         raw_path = request.query.get("path") or ""
@@ -577,6 +610,9 @@ def create_app(
     app.router.add_get("/api/fs/dirs", api_fs_dirs)
     app.router.add_get("/api/files", api_files)
     app.router.add_get("/api/files/read", api_file_read)
+    app.router.add_get("/api/files/search", api_file_search)
+    app.router.add_get("/api/skills", api_skills)
+    app.router.add_get("/api/models", api_models)
 
     app.router.add_get("/api/threads", api_threads)
     app.router.add_get("/api/threads/{tid}", api_thread)
@@ -585,6 +621,8 @@ def create_app(
     app.router.add_post("/api/threads/{tid}/messages", api_thread_messages)
     app.router.add_post("/api/threads/{tid}/interrupt", api_thread_interrupt)
     app.router.add_post("/api/threads/{tid}/rename", api_thread_rename)
+    app.router.add_post("/api/threads/{tid}/review", api_thread_review)
+    app.router.add_post("/api/threads/{tid}/compact", api_thread_compact)
 
     app.router.add_get("/api/approvals", api_approvals)
     app.router.add_post("/api/approvals/{approval_id}", api_approval_resolve)

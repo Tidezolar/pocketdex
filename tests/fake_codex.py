@@ -166,7 +166,7 @@ class FakeCodex:
             thread = {
                 "id": tid, "sessionId": tid, "name": None, "preview": "", "cwd": cwd,
                 "status": {"type": "idle"}, "createdAt": now, "updatedAt": now, "recencyAt": now,
-                "model": "gpt-6.1-sol", "source": "pocketdex", "ephemeral": False, "turns": [],
+                "model": params.get("model") or "gpt-6.1-sol", "source": "pocketdex", "ephemeral": False, "turns": [],
             }
             self.threads[tid] = thread
             return {"thread": self._row(thread)}
@@ -223,6 +223,107 @@ class FakeCodex:
                 raise FakeRpcError(-32600, "thread not found")
             thread["name"] = params.get("name")
             thread["updatedAt"] = self.now()
+            return {}
+
+        if method == "skills/list":
+            cwds = params.get("cwds") or [None]
+            data = []
+            for cwd in cwds:
+                data.append({
+                    "cwd": cwd,
+                    "errors": [],
+                    "skills": [
+                        {
+                            "name": "demo-skill",
+                            "description": "Demo skill description",
+                            "shortDescription": "演示技能",
+                            "path": "/home/test/.agents/skills/demo-skill/SKILL.md",
+                            "scope": "user",
+                            "enabled": True,
+                            "interface": {
+                                "displayName": "Demo Skill",
+                                "shortDescription": "演示技能",
+                                "defaultPrompt": "Run demo",
+                                "brandColor": "#123456",
+                            },
+                        },
+                        {
+                            "name": "disabled-skill",
+                            "description": "Should be hidden",
+                            "path": "/home/test/.agents/skills/disabled/SKILL.md",
+                            "scope": "system",
+                            "enabled": False,
+                        },
+                    ],
+                })
+            return {"data": data}
+
+        if method == "model/list":
+            return {
+                "data": [
+                    {
+                        "id": "gpt-demo", "model": "gpt-demo", "displayName": "GPT Demo",
+                        "description": "Demo model", "hidden": False, "isDefault": True,
+                        "defaultReasoningEffort": "medium",
+                        "supportedReasoningEfforts": [
+                            {"reasoningEffort": "low", "description": "快"},
+                            {"reasoningEffort": "medium", "description": "均衡"},
+                            {"reasoningEffort": "high", "description": "深入"},
+                        ],
+                    },
+                    {
+                        "id": "gpt-fast", "model": "gpt-fast", "displayName": "GPT Fast",
+                        "description": "Fast model", "hidden": False, "isDefault": False,
+                        "defaultReasoningEffort": "low",
+                        "supportedReasoningEfforts": [{"reasoningEffort": "low", "description": "最快"}],
+                    },
+                    {
+                        "id": "gpt-hidden", "model": "gpt-hidden", "displayName": "Hidden",
+                        "description": "Hidden model", "hidden": True, "isDefault": False,
+                        "defaultReasoningEffort": "medium", "supportedReasoningEfforts": [],
+                    },
+                ]
+            }
+
+        if method == "fuzzyFileSearch":
+            query = str(params.get("query") or "").lower()
+            roots = params.get("roots") or []
+            root = roots[0] if roots else "/"
+            candidates = [
+                ("src/harness.py", "harness.py", "file", 120),
+                ("README.md", "README.md", "file", 80),
+                ("docs/guide.md", "guide.md", "file", 60),
+                ("src/models", "models", "directory", 40),
+            ]
+            files = [
+                {"file_name": name, "path": path, "root": root, "match_type": kind, "score": score}
+                for path, name, kind, score in candidates
+                if query and (query in path.lower() or query in name.lower())
+            ]
+            return {"files": files}
+
+        if method == "review/start":
+            thread = self.threads.get(params.get("threadId"))
+            if thread is None:
+                raise FakeRpcError(-32600, "thread not found")
+            if any(turn["status"] == "inProgress" for turn in thread["turns"]):
+                raise FakeRpcError(-32600, "turn is active")
+            now_ms = int(time.time() * 1000)
+            turn = {
+                "id": f"turn_{next(self._seq)}", "items": [{
+                    "type": "userMessage", "id": f"user_{next(self._seq)}",
+                    "content": [{"type": "text", "text": "/review"}],
+                }], "status": "inProgress", "error": None,
+                "startedAt": now_ms, "completedAt": None, "durationMs": None,
+            }
+            thread["turns"].append(turn)
+            thread["status"] = {"type": "active", "activeFlags": []}
+            return {"turn": copy.deepcopy(turn), "reviewThreadId": thread["id"]}
+
+        if method == "thread/compact/start":
+            thread = self.threads.get(params.get("threadId"))
+            if thread is None:
+                raise FakeRpcError(-32600, "thread not found")
             return {}
 
         if method == "thread/resume":

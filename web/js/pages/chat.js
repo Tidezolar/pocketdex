@@ -10,7 +10,35 @@ import { navigate, chatUrl, projectUrl } from '../router.js';
 
 const PAGE_LIMIT = 8;
 const MAX_ATTACH = 8;
+const MAX_FILES = 4;
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+const SEARCH_DEBOUNCE_MS = 160;
+const MENU_LIMIT = 30;
+const SLASH_COMMANDS = [
+  { id: 'model', label: '/model', hint: '切换模型与推理强度', keywords: 'model 模型 推理' },
+  { id: 'review', label: '/review', hint: '审查当前未提交改动', keywords: 'review 审查 代码审查' },
+  { id: 'compact', label: '/compact', hint: '压缩当前对话上下文', keywords: 'compact 压缩 上下文' },
+  { id: 'mention', label: '/mention', hint: '引用项目文件（等同输入 @）', keywords: 'mention 文件 引用' },
+];
+const EFFORT_LABELS = {
+  minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '很高', max: '最高', ultra: '超高',
+};
+
+function formatBytes(bytes) {
+  const value = Number(bytes) || 0;
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(value < 10240 ? 1 : 0)} KB`;
+  return `${(value / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function skillMarkerPresent(text, name) {
+  if (!text || !name) return false;
+  return new RegExp(`\\$${escapeRegExp(name)}(?![A-Za-z0-9_:-])`).test(text);
+}
 
 export function ChatPage({ root, params, ctx }) {
   let threadId = params.id || null;
@@ -33,6 +61,16 @@ export function ChatPage({ root, params, ctx }) {
   let loadingMore = false;
   let sending = false;
   let attachments = [];
+  let skillsCache = null;
+  let skillsLoading = false;
+  let skillsError = '';
+  let skillsErrorAt = 0;
+  let modelsCache = null;
+  let selectedModel = null;
+  const pickedSkills = new Map();
+  let menu = null;
+  let searchTimer = null;
+  let searchSeq = 0;
   let appServerConnected = true;
   let socketState = ctx.socket ? ctx.socket.state : 'connecting';
   let approvalSheet = null;
@@ -61,10 +99,12 @@ export function ChatPage({ root, params, ctx }) {
       </main>
       <button class="scroll-bottom" id="scroll-bottom" hidden aria-label="回到底部">↓</button>
       <footer class="composer" id="composer">
+        <div class="composer-pop" id="composer-pop" hidden></div>
+        <div class="composer-meta" id="composer-meta" hidden></div>
         <div class="attach-strip" id="attach-strip" hidden></div>
         <div class="composer-row">
-          <button class="icon-btn attach-btn" id="btn-attach" aria-label="添加图片">${icon('image', 22)}</button>
-          <input type="file" id="file-input" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
+          <button class="icon-btn attach-btn" id="btn-attach" aria-label="添加附件">${icon('paperclip', 22)}</button>
+          <input type="file" id="file-input" multiple hidden>
           <textarea id="chat-input" rows="1" placeholder="给 Codex 发消息…" enterkeyhint="send" autocomplete="off" autocapitalize="sentences"></textarea>
           <button class="round-btn stop" id="btn-stop" aria-label="中断任务" hidden>${icon('stop', 18)}</button>
           <button class="round-btn send" id="btn-send" aria-label="发送">${icon('send', 20)}</button>
@@ -87,6 +127,8 @@ export function ChatPage({ root, params, ctx }) {
   const attachBtn = $('#btn-attach');
   const fileInput = $('#file-input');
   const attachStrip = $('#attach-strip');
+  const composerPop = $('#composer-pop');
+  const composerMeta = $('#composer-meta');
   const scrollBottomBtn = $('#scroll-bottom');
   const pageEl = root.querySelector('.chat-page');
   const composerEl = $('#composer');
@@ -161,11 +203,23 @@ export function ChatPage({ root, params, ctx }) {
   function updateComposer() {
     const hasText = !!inputEl.value.trim();
     const uploading = attachments.some((a) => a.uploading);
-    const readyImages = attachments.filter((a) => a.assetId).length;
-    sendBtn.disabled = sending || uploading || (!hasText && !readyImages);
+    const readyAttachments = attachments.filter((a) => a.assetId).length;
+    sendBtn.disabled = sending || uploading || (!hasText && !readyAttachments);
     sendBtn.classList.toggle('ready', !sendBtn.disabled);
     stopBtn.hidden = !running;
     inputEl.placeholder = running ? '补充要求，引导当前任务…' : '给 Codex 发消息…';
+    updateComposerMeta();
+  }
+
+  function updateComposerMeta() {
+    if (!selectedModel) {
+      composerMeta.hidden = true;
+      composerMeta.innerHTML = '';
+      return;
+    }
+    const effortLabel = EFFORT_LABELS[selectedModel.effort] || selectedModel.effort || '';
+    composerMeta.hidden = false;
+    composerMeta.innerHTML = `<button type="button" class="model-pill" data-open-models>${icon('spark', 13)}<span>${esc(selectedModel.displayName || selectedModel.id)}${effortLabel ? ` · ${esc(effortLabel)}` : ''}</span></button>`;
   }
 
   function autosize() {
@@ -180,7 +234,7 @@ export function ChatPage({ root, params, ctx }) {
       emptyEl.innerHTML = `
         <div class="empty-chat-icon">${icon('chat', 26)}</div>
         <div class="empty-chat-title">在 ${esc(projectName() || '项目')} 中开始新对话</div>
-        <div class="empty-chat-sub">发送文字或图片，Codex 将在服务器上执行并实时返回结果。</div>`;
+        <div class="empty-chat-sub">发送文字、图片或任意文件；输入 / 选择技能，输入 @ 引用项目文件。</div>`;
     }
   }
 
@@ -272,12 +326,34 @@ export function ChatPage({ root, params, ctx }) {
     return '';
   }
 
+  function splitUserAttachments(text, files) {
+    const attached = Array.isArray(files) ? files.slice() : [];
+    let body = typeof text === 'string' ? text : '';
+    const marker = '[已上传附件，请直接读取]';
+    const idx = body.lastIndexOf(marker);
+    if (idx !== -1) {
+      const tail = body.slice(idx + marker.length).trim();
+      const lines = tail ? tail.split(/\r?\n/).filter((line) => line.trim()) : [];
+      const isUploadBlock = lines.length > 0 && lines.every((line) => line.startsWith('@.pocketdex/uploads/'));
+      if (isUploadBlock) {
+        body = body.slice(0, idx).replace(/\s+$/, '');
+        for (const ref of lines) {
+          const raw = (ref.split('/').pop() || ref.replace(/^@/, '')).replace(/^\d{8}-\d{6}-[0-9a-f]{4}-/i, '');
+          attached.push({ name: raw });
+        }
+      }
+    }
+    return { text: body, files: attached };
+  }
+
   function blockHtml(block) {
     const type = block.type;
     if (type === 'user') {
+      const userView = splitUserAttachments(block.text, block.files);
       return `<div class="msg msg-user">
         ${block.images && block.images.length ? `<div class="msg-images">${block.images.map((url) => `<img src="${esc(url)}" alt="" loading="lazy">`).join('')}</div>` : ''}
-        ${block.text ? `<div class="msg-text">${esc(block.text).replace(/\n/g, '<br>')}</div>` : ''}
+        ${userView.files.length ? `<div class="msg-files">${userView.files.map((file) => `<span class="msg-file-chip">${icon('file', 14)}<span>${esc(typeof file === 'string' ? file : file.name)}</span></span>`).join('')}</div>` : ''}
+        ${userView.text ? `<div class="msg-text">${esc(userView.text).replace(/\n/g, '<br>')}</div>` : ''}
         ${block.pending ? '<div class="pending-tag">发送中…</div>' : ''}
       </div>`;
     }
@@ -1092,23 +1168,40 @@ export function ChatPage({ root, params, ctx }) {
   function renderAttachments() {
     if (!attachments.length) { attachStrip.hidden = true; attachStrip.innerHTML = ''; return; }
     attachStrip.hidden = false;
-    attachStrip.innerHTML = attachments.map((item) => `
-      <div class="attach-item ${item.error ? 'attach-error' : ''}" data-local="${esc(item.localId)}">
-        <img src="${esc(item.previewUrl)}" alt="">
-        ${item.uploading ? '<div class="attach-loading"><span class="spinner"></span></div>' : ''}
+    attachStrip.innerHTML = attachments.map((item) => {
+      if (item.kind === 'image') {
+        return `<div class="attach-item ${item.error ? 'attach-error' : ''}" data-local="${esc(item.localId)}" title="${esc(item.error || item.name)}">
+          ${item.previewUrl ? `<img src="${esc(item.previewUrl)}" alt="">` : `<span class="attach-file-ic">${icon('image', 20)}</span>`}
+          ${item.uploading ? '<div class="attach-loading"><span class="spinner"></span></div>' : ''}
+          <button type="button" class="attach-remove" data-remove="${esc(item.localId)}" aria-label="移除">${icon('close', 12)}</button>
+        </div>`;
+      }
+      return `<div class="attach-item attach-file ${item.error ? 'attach-error' : ''}" data-local="${esc(item.localId)}" title="${esc(item.error || item.name)}">
+        <span class="attach-file-ic">${icon('file', 18)}</span>
+        <span class="attach-file-name">${esc(item.name || '文件')}</span>
+        <span class="attach-file-size">${item.error ? esc(item.error) : item.uploading ? '上传中…' : esc(formatBytes(item.size))}</span>
+        ${item.uploading ? '<span class="attach-file-loading"><span class="spinner"></span></span>' : ''}
         <button type="button" class="attach-remove" data-remove="${esc(item.localId)}" aria-label="移除">${icon('close', 12)}</button>
-      </div>`).join('');
+      </div>`;
+    }).join('');
   }
 
   async function addFiles(fileList) {
     for (const file of Array.from(fileList || [])) {
-      if (!file.type || !file.type.startsWith('image/')) { toast('仅支持图片附件', 'error'); continue; }
-      if (file.size > MAX_UPLOAD_BYTES) { toast('图片超过 10MB 限制', 'error'); continue; }
-      if (attachments.length >= MAX_ATTACH) { toast(`最多附带 ${MAX_ATTACH} 张图片`, 'error'); break; }
+      if (!file || !file.size) { toast('不能添加空文件', 'error'); continue; }
+      if (file.size > MAX_UPLOAD_BYTES) { toast(`文件超过 10MB 限制：${file.name || '文件'}`, 'error'); continue; }
+      if (attachments.length >= MAX_ATTACH) { toast(`最多附带 ${MAX_ATTACH} 个附件`, 'error'); break; }
+      const looksImage = !!(file.type && file.type.startsWith('image/'));
+      if (!looksImage && attachments.filter((item) => item.kind === 'file').length >= MAX_FILES) {
+        toast(`最多附带 ${MAX_FILES} 个文件`, 'error'); continue;
+      }
       const item = {
         localId: `a${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-        previewUrl: URL.createObjectURL(file),
-        name: file.name,
+        previewUrl: looksImage ? URL.createObjectURL(file) : null,
+        name: file.name || '文件',
+        size: file.size,
+        kind: looksImage ? 'image' : 'file',
+        mime: file.type || '',
         uploading: true,
         assetId: null,
         error: null,
@@ -1121,12 +1214,22 @@ export function ChatPage({ root, params, ctx }) {
         if (destroyed) return;
         item.assetId = res.id;
         item.url = res.url;
+        item.name = res.name || item.name;
+        item.size = res.size || item.size;
+        item.mime = res.mime || item.mime;
+        item.kind = res.kind === 'image' ? 'image' : 'file';
+        if (item.kind === 'file' && item.previewUrl) {
+          URL.revokeObjectURL(item.previewUrl);
+          item.previewUrl = null;
+        } else if (item.kind === 'image' && !item.previewUrl) {
+          item.previewUrl = URL.createObjectURL(file);
+        }
         item.uploading = false;
       } catch (error) {
         if (destroyed) return;
         item.uploading = false;
         item.error = error.message || '上传失败';
-        toast(`图片上传失败：${item.error}`, 'error');
+        toast(`文件上传失败：${item.error}`, 'error');
       }
       renderAttachments();
       updateComposer();
@@ -1148,19 +1251,492 @@ export function ChatPage({ root, params, ctx }) {
     renderAttachments();
   }
 
+  // -- composer menus: @ files and / commands + skills ------------------
+  function composerCwd() {
+    return (thread && thread.cwd) || cwd || '';
+  }
+
+  function detectTrigger() {
+    const value = inputEl.value;
+    const pos = inputEl.selectionStart;
+    if (pos == null || pos !== inputEl.selectionEnd) return null;
+    let start = pos;
+    while (start > 0 && !/\s/.test(value[start - 1])) start -= 1;
+    const segment = value.slice(start, pos);
+    if (!segment || segment.length > 120) return null;
+    const kind = segment[0] === '@' ? 'mention' : segment[0] === '/' ? 'slash' : null;
+    if (!kind) return null;
+    if (start > 0 && !/\s/.test(value[start - 1])) return null;
+    return { kind, query: segment.slice(1), start, end: pos };
+  }
+
+  function closeMenu() {
+    searchSeq += 1;
+    if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
+    menu = null;
+    composerPop.hidden = true;
+    composerPop.innerHTML = '';
+  }
+
+  function refreshMenu(force = false) {
+    const trigger = detectTrigger();
+    if (!trigger) { if (menu) closeMenu(); return; }
+    if (menu && !force && menu.kind === trigger.kind && menu.query === trigger.query && menu.start === trigger.start) {
+      menu.end = trigger.end;
+      return;
+    }
+    const state = {
+      kind: trigger.kind, query: trigger.query, start: trigger.start, end: trigger.end,
+      groups: [], items: [], index: -1, loading: false, loadingText: '', hint: '', error: '',
+    };
+    menu = state;
+    if (trigger.kind === 'slash') populateSlashMenu(state);
+    else scheduleMentionSearch(state);
+  }
+
+  function pickInitialMenuIndex(items) {
+    if (!Array.isArray(items) || !items.length) return -1;
+    return items.findIndex((item) => !item.disabled);
+  }
+
+  function renderMenuState(state) {
+    if (!state || menu !== state) return;
+    const all = state.groups.flatMap((group) => group.items);
+    state.items = all;
+    if (!all.length) state.index = -1;
+    else if (state.index < 0 || state.index >= all.length || (all[state.index] && all[state.index].disabled)) {
+      state.index = pickInitialMenuIndex(all);
+    }
+    let html = '';
+    let index = 0;
+    for (const group of state.groups) {
+      if (!group.items || !group.items.length) continue;
+      if (group.title) html += `<div class="menu-group-title">${esc(group.title)}</div>`;
+      for (const item of group.items) {
+        const i = index++;
+        const active = i === state.index ? ' active' : '';
+        const disabled = item.disabled ? ' disabled' : '';
+        html += `<button type="button" class="composer-menu-item${active}${disabled}" data-menu-index="${i}"${item.disabled ? ' disabled' : ''}>
+          <span class="menu-ic">${icon(item.icon || 'file', 16)}</span>
+          <span class="menu-main"><span class="menu-label">${esc(item.label)}</span>${item.meta ? `<span class="menu-meta">${esc(item.meta)}</span>` : ''}</span>
+          ${item.type === 'command' ? '<span class="menu-tag">命令</span>' : ''}
+        </button>`;
+      }
+    }
+    if (state.loading) html += `<div class="menu-hint"><span class="spinner"></span>${esc(state.loadingText || '加载中…')}</div>`;
+    if (state.hint && !state.error) html += `<div class="menu-hint">${esc(state.hint)}</div>`;
+    if (state.error) html += `<div class="menu-hint menu-error">${esc(state.error)}</div>`;
+    composerPop.innerHTML = html || '<div class="menu-hint">没有可用选项</div>';
+    composerPop.hidden = false;
+    const active = composerPop.querySelector('.composer-menu-item.active');
+    if (active && active.scrollIntoView) active.scrollIntoView({ block: 'nearest' });
+  }
+
+  function ensureSkills() {
+    if (skillsLoading) return;
+    const cwdNow = composerCwd();
+    if (!cwdNow) return;
+    skillsLoading = true;
+    skillsError = '';
+    const requestedCwd = cwdNow;
+    api.skills(cwdNow).then((res) => {
+      if (destroyed) return;
+      skillsLoading = false;
+      skillsCache = { cwd: requestedCwd, items: Array.isArray(res.skills) ? res.skills : [] };
+      if (menu && menu.kind === 'slash' && composerCwd() === requestedCwd) populateSlashMenu(menu);
+    }).catch((error) => {
+      if (destroyed) return;
+      skillsLoading = false;
+      skillsError = (error && error.message) || '请求失败';
+      skillsErrorAt = Date.now();
+      if (menu && menu.kind === 'slash') populateSlashMenu(menu);
+    });
+  }
+
+  function populateSlashMenu(state) {
+    const query = state.query.trim().toLowerCase();
+    const needsThread = !threadId || running;
+    const commands = [];
+    for (const cmd of SLASH_COMMANDS) {
+      const haystack = `${cmd.label.slice(1)} ${cmd.hint} ${cmd.keywords}`.toLowerCase();
+      if (query && !haystack.includes(query)) continue;
+      const blocked = (cmd.id === 'review' || cmd.id === 'compact') && needsThread;
+      let hint = cmd.hint;
+      if (blocked) hint = !threadId ? '发送消息创建对话后可用' : '任务完成后可用';
+      commands.push({
+        id: `command:${cmd.id}`, type: 'command', action: cmd.id, label: cmd.label, meta: hint,
+        icon: cmd.id === 'model' ? 'settings' : cmd.id === 'review' ? 'search' : cmd.id === 'compact' ? 'refresh' : 'file',
+        disabled: blocked,
+      });
+    }
+    const groups = [];
+    if (commands.length) groups.push({ title: '快捷命令', items: commands });
+    const cwdNow = composerCwd();
+    const hasSkills = !!(skillsCache && skillsCache.cwd === cwdNow);
+    let skillItems = [];
+    if (hasSkills) {
+      const ranked = [];
+      for (const skill of skillsCache.items) {
+        const name = String(skill.name || '').toLowerCase();
+        const display = String(skill.displayName || '').toLowerCase();
+        const short = String(skill.shortDescription || '').toLowerCase();
+        const desc = String(skill.description || '').toLowerCase();
+        if (query) {
+          let rank = -1;
+          if (name.startsWith(query) || display.startsWith(query)) rank = 0;
+          else if (name.includes(query) || display.includes(query)) rank = 1;
+          else if (short.includes(query) || desc.includes(query)) rank = 2;
+          if (rank < 0) continue;
+          ranked.push({ rank, skill });
+        } else {
+          ranked.push({ rank: 0, skill });
+        }
+      }
+      ranked.sort((a, b) => a.rank - b.rank || String(a.skill.name || '').localeCompare(String(b.skill.name || '')));
+      skillItems = ranked.slice(0, MENU_LIMIT).map(({ skill }) => ({
+        id: `skill:${skill.name}`, type: 'skill', value: skill, label: `$${skill.name}`,
+        meta: skill.shortDescription || skill.description || skill.displayName || '', icon: 'spark', disabled: false,
+      }));
+      if (skillItems.length) groups.push({
+        title: query ? `技能 · 匹配 ${skillItems.length} / ${skillsCache.items.length}` : `技能 · ${skillsCache.items.length}`,
+        items: skillItems,
+      });
+    }
+    state.groups = groups;
+    state.loading = false;
+    state.loadingText = '';
+    state.hint = '';
+    state.error = '';
+    if (!commands.length && !skillItems.length) {
+      state.hint = query ? '没有匹配的命令或技能' : '输入 / 选择命令或技能';
+    } else if (query && skillItems.length >= MENU_LIMIT) {
+      state.hint = `仅显示前 ${MENU_LIMIT} 项，继续输入可缩小范围`;
+    }
+    if (!hasSkills) {
+      if (!cwdNow) {
+        state.error = '当前没有可用的项目目录';
+      } else {
+        if (!skillsLoading && (!skillsError || Date.now() - skillsErrorAt > 10000)) ensureSkills();
+        if (skillsLoading) { state.loading = true; state.loadingText = '正在加载技能…'; }
+        if (skillsError) state.error = `技能列表加载失败：${skillsError}`;
+      }
+    }
+    state.index = pickInitialMenuIndex(state.groups.flatMap((group) => group.items));
+    renderMenuState(state);
+  }
+
+  function scheduleMentionSearch(state) {
+    const cwdNow = composerCwd();
+    const query = state.query;
+    state.groups = [];
+    state.items = [];
+    state.index = -1;
+    state.error = '';
+    state.hint = '';
+    state.loading = false;
+    const seq = ++searchSeq;
+    if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
+    if (!query) {
+      state.hint = cwdNow ? '输入文件名搜索项目文件' : '当前没有可搜索的项目目录';
+      renderMenuState(state);
+      return;
+    }
+    if (!cwdNow) {
+      state.hint = '当前没有可搜索的项目目录';
+      renderMenuState(state);
+      return;
+    }
+    state.loading = true;
+    state.loadingText = '正在搜索文件…';
+    renderMenuState(state);
+    searchTimer = setTimeout(async () => {
+      searchTimer = null;
+      try {
+        const res = await api.searchFiles(cwdNow, query);
+        if (destroyed || seq !== searchSeq || menu !== state) return;
+        state.loading = false;
+        const files = Array.isArray(res.files) ? res.files.slice(0, MENU_LIMIT) : [];
+        state.groups = files.length ? [{
+          title: `项目文件${res.truncated ? ` · 仅显示前 ${files.length} 项` : ''}`,
+          items: files.map((file) => ({
+            id: `file:${file.path}`, type: 'file', value: file, label: file.name || file.path,
+            meta: file.path || '', icon: file.type === 'dir' ? 'folder' : 'file', disabled: false,
+          })),
+        }] : [];
+        state.hint = files.length ? '' : '没有匹配的文件';
+        state.index = files.length ? 0 : -1;
+        renderMenuState(state);
+      } catch (error) {
+        if (destroyed || seq !== searchSeq || menu !== state) return;
+        state.loading = false;
+        state.groups = [];
+        state.index = -1;
+        state.hint = '';
+        state.error = (error && error.message) || '文件搜索失败';
+        renderMenuState(state);
+      }
+    }, SEARCH_DEBOUNCE_MS);
+  }
+
+  function insertCompletion(state, replacement) {
+    if (!state) return;
+    const value = inputEl.value;
+    const before = value.slice(0, state.start);
+    const tail = value.slice(state.end).replace(/^[ \t]+/, '');
+    const inserted = `${replacement} `;
+    inputEl.value = before + inserted + tail;
+    const cursor = before.length + inserted.length;
+    closeMenu();
+    inputEl.setSelectionRange(cursor, cursor);
+    autosize();
+    updateComposer();
+    inputEl.focus();
+  }
+
+  function removeMenuToken(state) {
+    if (!state) return 0;
+    const value = inputEl.value;
+    const start = state.start;
+    inputEl.value = value.slice(0, start) + value.slice(state.end);
+    closeMenu();
+    inputEl.setSelectionRange(start, start);
+    autosize();
+    updateComposer();
+    return start;
+  }
+
+  function selectMention(file) {
+    if (!menu || !file) return;
+    insertCompletion(menu, `@${file.path}`);
+  }
+
+  function selectSkill(skill) {
+    if (!menu || !skill) return;
+    if (pickedSkills.size >= 4 && !pickedSkills.has(skill.name)) {
+      toast('一条消息最多启用 4 个技能', 'info');
+      return;
+    }
+    pickedSkills.set(skill.name, { name: skill.name, path: skill.path });
+    insertCompletion(menu, `$${skill.name}`);
+  }
+
+  function selectCommand(action) {
+    if (!menu) return;
+    const start = removeMenuToken(menu);
+    if (action === 'mention') {
+      const value = inputEl.value;
+      inputEl.value = value.slice(0, start) + '@' + value.slice(start);
+      inputEl.setSelectionRange(start + 1, start + 1);
+      autosize();
+      updateComposer();
+      inputEl.focus();
+      refreshMenu(true);
+    } else if (action === 'model') {
+      openModelPicker();
+    } else if (action === 'review') {
+      startReview();
+    } else if (action === 'compact') {
+      compactThread();
+    }
+  }
+
+  function selectMenuIndex(index) {
+    if (!menu) return;
+    const item = menu.items[index];
+    if (!item || item.disabled) return;
+    if (menu.kind === 'mention') selectMention(item.value);
+    else if (item.type === 'skill') selectSkill(item.value);
+    else if (item.type === 'command') selectCommand(item.action);
+  }
+
+  function moveMenu(delta) {
+    if (!menu || !menu.items.length) return;
+    let index = menu.index;
+    for (let step = 0; step < menu.items.length; step += 1) {
+      index = (index + delta + menu.items.length) % menu.items.length;
+      if (!menu.items[index].disabled) { menu.index = index; break; }
+    }
+    renderMenuState(menu);
+  }
+
+  async function fetchModels(force = false) {
+    if (!force && modelsCache) return modelsCache;
+    const res = await api.models(force);
+    modelsCache = res;
+    return res;
+  }
+
+  function openModelPicker() {
+    let data = null;
+    let errorText = '';
+    let loading = true;
+    let closed = false;
+    let draft = selectedModel ? { ...selectedModel } : null;
+    const body = document.createElement('div');
+    body.className = 'model-picker';
+    const sheet = openSheet({ title: '模型与推理强度', body, onClose: () => { closed = true; } });
+    const findModel = (id) => (data && Array.isArray(data.models) ? data.models.find((model) => model.id === id) : null);
+
+    const render = () => {
+      if (closed) return;
+      if (loading) {
+        body.innerHTML = '<div class="menu-hint"><span class="spinner"></span>正在读取模型列表…</div>';
+        return;
+      }
+      if (errorText) {
+        body.innerHTML = `<div class="menu-hint menu-error">${esc(errorText)}</div><div class="sheet-actions"><button type="button" class="btn btn-primary" data-act="retry">重试</button></div>`;
+        return;
+      }
+      if (!data || !Array.isArray(data.models) || !data.models.length) {
+        body.innerHTML = '<div class="menu-hint">没有可用的模型</div>';
+        return;
+      }
+      if (!draft) {
+        const def = findModel(data.default) || data.models[0];
+        draft = { id: def.id, displayName: def.displayName || def.id, effort: def.defaultReasoningEffort || 'medium' };
+      }
+      const current = findModel(draft.id) || data.models[0];
+      if (draft.id !== current.id) draft.id = current.id;
+      draft.displayName = current.displayName || current.id;
+      const efforts = Array.isArray(current.reasoningEfforts) ? current.reasoningEfforts : [];
+      if (efforts.length && !efforts.some((option) => option.effort === draft.effort)) {
+        draft.effort = current.defaultReasoningEffort || efforts[0].effort;
+      }
+      if (!draft.effort) draft.effort = current.defaultReasoningEffort || (efforts[0] && efforts[0].effort) || '';
+      body.innerHTML = `
+        <div class="model-list">${data.models.map((model) => `
+          <button type="button" class="model-item${model.id === draft.id ? ' selected' : ''}" data-model="${esc(model.id)}">
+            <span class="model-main">
+              <span class="model-name">${esc(model.displayName || model.id)}${model.isDefault ? '<span class="model-default-tag">默认</span>' : ''}</span>
+              ${model.description ? `<span class="model-desc">${esc(model.description)}</span>` : ''}
+            </span>
+            ${model.id === draft.id ? `<span class="model-check">${icon('check', 16)}</span>` : ''}
+          </button>`).join('')}</div>
+        <div class="model-effort-head">推理强度</div>
+        <div class="effort-list">${efforts.map((option) => `
+          <button type="button" class="effort-chip${option.effort === draft.effort ? ' selected' : ''}" data-effort="${esc(option.effort)}" title="${esc(option.description || '')}">
+            ${esc(EFFORT_LABELS[option.effort] || option.effort)}<span>${esc(option.effort)}</span>
+          </button>`).join('')}</div>
+        <div class="model-actions">
+          <button type="button" class="btn btn-ghost" data-act="reset">恢复默认</button>
+          <button type="button" class="btn btn-primary" data-act="apply">使用此模型</button>
+        </div>`;
+    };
+
+    const load = (force = false) => {
+      loading = true;
+      errorText = '';
+      render();
+      fetchModels(force).then((res) => {
+        if (closed) return;
+        data = res;
+        loading = false;
+        render();
+      }).catch((error) => {
+        if (closed) return;
+        loading = false;
+        errorText = (error && error.message) || '模型列表加载失败';
+        render();
+      });
+    };
+
+    body.addEventListener('click', (event) => {
+      const modelBtn = event.target.closest('[data-model]');
+      if (modelBtn) {
+        const model = findModel(modelBtn.dataset.model);
+        if (model) {
+          draft = { id: model.id, displayName: model.displayName || model.id, effort: model.defaultReasoningEffort || 'medium' };
+          render();
+        }
+        return;
+      }
+      const effortBtn = event.target.closest('[data-effort]');
+      if (effortBtn && draft) {
+        draft.effort = effortBtn.dataset.effort;
+        render();
+        return;
+      }
+      const actBtn = event.target.closest('[data-act]');
+      if (!actBtn) return;
+      const act = actBtn.dataset.act;
+      if (act === 'retry') {
+        load(true);
+      } else if (act === 'reset') {
+        selectedModel = null;
+        updateComposerMeta();
+        sheet.close();
+        toast('已恢复默认模型', 'success');
+      } else if (act === 'apply' && draft) {
+        selectedModel = { id: draft.id, displayName: draft.displayName || draft.id, effort: draft.effort || '' };
+        updateComposerMeta();
+        sheet.close();
+        const label = selectedModel.effort ? ` · ${EFFORT_LABELS[selectedModel.effort] || selectedModel.effort}` : '';
+        toast(`已切换模型：${selectedModel.displayName}${label}`, 'success');
+      }
+    });
+
+    load(false);
+  }
+
+  async function startReview() {
+    if (!threadId) { toast('请先发送一条消息创建对话', 'info'); return; }
+    if (running) { toast('任务运行中，请等待完成或中断', 'info'); return; }
+    try {
+      const res = await api.review(threadId);
+      running = true;
+      activeTurnId = res.turn_id || null;
+      lastTurnStatus = null;
+      updateHeader();
+      scrollToBottom();
+      toast('已开始代码审查', 'success');
+    } catch (error) {
+      toast(error.message || '发起审查失败', 'error');
+    }
+  }
+
+  async function compactThread() {
+    if (!threadId) { toast('请先发送一条消息创建对话', 'info'); return; }
+    if (running) { toast('任务运行中，请等待完成或中断', 'info'); return; }
+    try {
+      await api.compact(threadId);
+      toast('已开始压缩上下文', 'success');
+    } catch (error) {
+      toast(error.message || '压缩上下文失败', 'error');
+    }
+  }
+
   // -- actions ---------------------------------------------------------
   async function sendMessage() {
     if (sending) return;
-    if (attachments.some((item) => item.uploading)) { toast('图片仍在上传中，请稍候', 'info'); return; }
+    if (attachments.some((item) => item.uploading)) { toast('附件仍在上传中，请稍候', 'info'); return; }
     const text = inputEl.value;
     const ready = attachments.filter((item) => item.assetId);
     if (!text.trim() && !ready.length) return;
+    const images = ready.filter((item) => item.kind === 'image');
+    const files = ready.filter((item) => item.kind === 'file');
+    const skills = [];
+    for (const skill of pickedSkills.values()) {
+      if (skillMarkerPresent(text, skill.name)) skills.push({ name: skill.name, path: skill.path });
+    }
     sending = true;
+    closeMenu();
     updateComposer();
     const optimisticId = `local:${Date.now()}`;
-    addBlock({ id: optimisticId, type: 'user', text: text.trim(), images: ready.map((item) => item.previewUrl), pending: true });
+    addBlock({
+      id: optimisticId, type: 'user', text: text.trim(), images: images.map((item) => item.previewUrl || item.url).filter(Boolean),
+      files: files.map((item) => ({ name: item.name, size: item.size })), pending: true,
+    });
     scrollToBottom();
-    const payload = { text: text.trim(), images: ready.map((item) => item.assetId) };
+    const payload = {
+      text: text.trim(),
+      images: images.map((item) => item.assetId),
+      files: files.map((item) => ({ id: item.assetId, name: item.name })),
+    };
+    if (skills.length) payload.skills = skills.slice(0, 4);
+    if (selectedModel) {
+      payload.model = selectedModel.id;
+      if (selectedModel.effort) payload.effort = selectedModel.effort;
+    }
     try {
       if (!threadId) payload.cwd = cwd;
       const res = await api.sendMessage(threadId || 'new', payload);
@@ -1175,6 +1751,7 @@ export function ChatPage({ root, params, ctx }) {
       activeTurnId = res.turn_id || null;
       lastTurnStatus = null;
       inputEl.value = '';
+      pickedSkills.clear();
       autosize();
       clearAttachments();
       updateHeader();
@@ -1252,20 +1829,55 @@ export function ChatPage({ root, params, ctx }) {
   $('#btn-more').addEventListener('click', openMore);
   sendBtn.addEventListener('click', () => sendMessage());
   stopBtn.addEventListener('click', () => interrupt());
-  attachBtn.addEventListener('click', () => { if (attachments.length >= MAX_ATTACH) { toast(`最多附带 ${MAX_ATTACH} 张图片`, 'info'); return; } fileInput.click(); });
+  attachBtn.addEventListener('click', () => {
+    if (attachments.length >= MAX_ATTACH) { toast(`最多附带 ${MAX_ATTACH} 个附件`, 'info'); return; }
+    closeMenu();
+    fileInput.click();
+  });
   fileInput.addEventListener('change', () => { addFiles(fileInput.files); fileInput.value = ''; });
   attachStrip.addEventListener('click', (event) => {
     const btn = event.target.closest('[data-remove]');
     if (btn) removeAttachment(btn.dataset.remove);
   });
+  composerMeta.addEventListener('click', (event) => {
+    if (event.target.closest('[data-open-models]')) openModelPicker();
+  });
+  composerPop.addEventListener('mousedown', (event) => event.preventDefault());
+  composerPop.addEventListener('click', (event) => {
+    const btn = event.target.closest('[data-menu-index]');
+    if (!btn) return;
+    selectMenuIndex(Number(btn.dataset.menuIndex));
+  });
+  const onRootPointerDown = (event) => {
+    if (!menu) return;
+    const target = event.target;
+    if (target instanceof Element && (target.closest('#composer-pop') || target.closest('#chat-input') || target.closest('#btn-attach') || target.closest('#file-input'))) return;
+    closeMenu();
+  };
+  root.addEventListener('pointerdown', onRootPointerDown, true);
   loadTopEl.addEventListener('click', (event) => { if (event.target.closest('.load-more-btn')) loadOlder(); });
 
-  inputEl.addEventListener('input', () => { autosize(); updateComposer(); });
+  inputEl.addEventListener('input', () => { autosize(); updateComposer(); refreshMenu(); });
   inputEl.addEventListener('keydown', (event) => {
-    if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+    if (event.isComposing) return;
+    if (menu) {
+      if (event.key === 'ArrowDown') { event.preventDefault(); moveMenu(1); return; }
+      if (event.key === 'ArrowUp') { event.preventDefault(); moveMenu(-1); return; }
+      if (event.key === 'Escape') { event.preventDefault(); closeMenu(); return; }
+      if ((event.key === 'Enter' || event.key === 'Tab') && !event.shiftKey) {
+        const active = menu.items[menu.index];
+        if (active && !active.disabled) {
+          event.preventDefault();
+          selectMenuIndex(menu.index);
+          return;
+        }
+      }
+    }
+    if (event.key !== 'Enter' || event.shiftKey) return;
     const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
     if (coarse) return; // mobile keyboards insert newline; the send button sends
     event.preventDefault();
+    if (menu) closeMenu();
     sendMessage();
   });
   inputEl.addEventListener('paste', (event) => {
@@ -1310,6 +1922,8 @@ export function ChatPage({ root, params, ctx }) {
       window.removeEventListener('pocketdex:visible', onVisible);
       window.removeEventListener('pocketdex:online', onVisible);
       if (vv) { vv.removeEventListener('resize', onViewportChange); vv.removeEventListener('scroll', onViewportChange); }
+      root.removeEventListener('pointerdown', onRootPointerDown, true);
+      if (searchTimer) clearTimeout(searchTimer);
       if (composerObserver) composerObserver.disconnect();
       for (const id of timers) clearTimeout(id);
       timers.clear();
