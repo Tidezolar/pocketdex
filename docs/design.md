@@ -1,6 +1,6 @@
 # PocketDex 设计说明
 
-本文记录 PocketDex v0.5.2 的结构、数据模型、接口与安全边界，供二次开发和排查问题参考。面向使用者的安装与部署步骤见 [README](../README.md)。
+本文记录 PocketDex v0.6.0 的结构、数据模型、接口与安全边界，供二次开发和排查问题参考。面向使用者的安装与部署步骤见 [README](../README.md)。
 
 ## 1. 目标与边界
 
@@ -14,7 +14,7 @@
 
 ```text
 ┌────────────── 手机浏览器 / PWA / PocketDex for Android ──────────────┐
-│ index.html · app.js（路由） · pages/{pair,home,project,chat,settings}  │
+│ index.html · app.js（路由） · pages/{pair,home,project,chat,files,settings} │
 │ markdown.js · ws.js（自动重连） · push.js · theme.js · sw.js          │
 └───────────────────────────────┬───────────────────────────────────────┘
                      HTTPS / WebSocket（Bearer 令牌）
@@ -40,7 +40,7 @@
 | `app_server.py` | app-server JSON-RPC 客户端：校验 socket 属主与类型、自动重连、请求超时；对客户端未实现的服务端请求按失败关闭处理。 |
 | `normalize.py` | 把线程、轮次、item 以及流式 delta 归一成稳定的前端块模型（文本、推理、命令、文件变更、搜索、计划等）。 |
 | `assets.py` | 上传图片与模型本地图片的存储、去重、类型/大小校验、签名 URL 校验。 |
-| `bridge.py` | 核心业务：项目、线程列表/详情/历史分页、发送、steer、中断、重命名、审批、完成监控与通知去重。 |
+| `bridge.py` | 核心业务：项目、线程列表/详情/历史分页、发送、steer、中断、重命名、审批、完成监控与通知去重；服务器文件列表与只读文件读取（限用户主目录）。 |
 | `notifications.py` | Web Push 订阅与发送、ntfy 发布、测试通知；完成通知带摘要与跳转链接。 |
 | `web.py` | 路由、鉴权中间件、Origin 校验、安全响应头、WebSocket、静态 PWA。 |
 | `cli.py` | `serve` / `pair` / `devices` / `doctor`；手机可达地址推断（`suggest_base_urls`）、一键配对链接生成（`pair_link`）与配对目标打印（`print_pair_targets`）。 |
@@ -49,7 +49,8 @@
 
 - `web/js/app.js` 负责启动、登录态检查、WebSocket 生命周期与全局连接状态条。
 - `web/js/pages/chat.js` 负责消息流合并（按 item id 更新块）、流式节流渲染、向上滚动分页、附件上传、审批弹层、中断/steer、重命名。
-- `web/js/markdown.js` 使用本地 vendor（marked + DOMPurify + highlight.js），在严格 CSP 下渲染 Markdown 与 GFM 表格，并增强代码块复制、图片预览。
+- `web/js/pages/files.js` 提供服务器文件浏览器（`#/files?path=`）与文件查看页（`#/file?path=`）：目录列表、Markdown / 文本代码 / 图片预览、视频与音频内嵌播放、PDF/二进制「打开 / 下载」外部打开、所在目录跳转；首页右上角与项目页「文件」按钮是入口。
+- `web/js/markdown.js` 使用本地 vendor（marked + DOMPurify + highlight.js），在严格 CSP 下渲染 Markdown 与 GFM 表格，并增强代码块复制、图片预览；对话中的本地文档链接（绝对路径、相对工作目录、`file://`）会改写为应用内 `#/file?path=` 路由，文件查看页内的相对链接按当前文件所在目录解析。
 - `web/sw.js` 缓存应用外壳；`index.html` 与 `sw.js` 响应 `Cache-Control: no-cache`，发布新前端时浏览器会重新校验脚本。
 
 ## 3. 状态文件
@@ -92,6 +93,8 @@ assets/        上传图片与缓存的本地图片
 | `POST /api/logout` | 撤销当前设备令牌。 |
 | `GET/POST/DELETE /api/projects` | 项目列表、添加项目目录、移除项目。 |
 | `GET /api/fs/dirs?path=` | 服务器目录浏览（受限于用户家目录与已配置目录）。 |
+| `GET /api/files?path=` | 服务器目录列表：返回非隐藏的目录与文件条目（名称、绝对路径、类型、大小、修改时间），限制在用户主目录内，最多 500 项。 |
+| `GET /api/files/read?path=` | 只读查看服务器文件：返回 `kind`（`dir` / `markdown` / `text` / `image` / `video` / `audio` / `pdf` / `binary`）、最多前 512 KB 文本内容或签名 URL；路径解析后必须位于用户主目录且属主匹配。 |
 | `GET /api/threads?cwd=&cursor=&limit=` | 线程列表（按项目目录过滤、分页）。 |
 | `GET /api/threads/{tid}` | 线程详情与状态。 |
 | `GET /api/threads/{tid}/turns?cursor=&limit=&lite=` | 历史轮次分页，返回 `items` 与 `next_cursor`（游标原样透传给 app-server）。`lite=1` 时命令输出先置空并带 `output_deferred`，推理条目省略原始正文，用于加快首屏加载；不传 `lite` 保持旧客户端兼容。 |
@@ -103,6 +106,7 @@ assets/        上传图片与缓存的本地图片
 | `POST /api/uploads` | 上传图片（multipart），返回资产 id 与签名 URL。 |
 | `GET /api/assets/{id}?sig=…` | 读取上传资产（签名 URL）。 |
 | `GET /api/local-image?path=…&sig=…` | 读取 Codex 生成的本地图片（签名绑定路径）。 |
+| `GET /api/local-file?path=…&sig=…` | 读取用户主目录内的文件原始内容（签名绑定路径，供视频/音频播放与 PDF/二进制外部打开或下载）。 |
 | `GET /api/notifications/status` | Web Push 订阅数、VAPID 公钥、ntfy 配置状态。 |
 | `GET /api/notifications/vapid` | 获取 VAPID 公钥。 |
 | `PUT /api/notifications/settings` | 保存 ntfy / Web Push 开关。 |
@@ -116,7 +120,7 @@ assets/        上传图片与缓存的本地图片
 连接 `GET /api/ws`，令牌可通过 `Authorization: Bearer`、`Sec-WebSocket-Protocol: pocketdex.v1, token.<token>` 或 `?token=` 传递。连接后服务端先发 `hello`：
 
 ```json
-{"type":"hello","app":"pocketdex","version":"0.5.2","protocol":1,"app_server_connected":true,"server_time":1730000000.0}
+{"type":"hello","app":"pocketdex","version":"0.6.0","protocol":1,"app_server_connected":true,"server_time":1730000000.0}
 ```
 
 客户端可发送 `{"type":"ping"}`，服务端回 `{"type":"pong","ts":…}`。其余为服务端推送事件，前端按 `type` 分发：
@@ -162,13 +166,13 @@ assets/        上传图片与缓存的本地图片
 
 - `tests/fake_app_server.py`：进程内异步 WebSocket JSON-RPC 服务，模拟 app-server 的线程、轮次、流式 item、审批等；
 - `tests/fake_codex.py`：可执行假 `codex`，支持线程列表/详情/发送/中断（含逐行输出用于中断测试）；
-- 单元与集成测试覆盖：配对与令牌、状态锁与原子写、归一化与资产签名、通知（Web Push/ntfy 返回值与过期订阅清理）、app-server 客户端、桥接（分页、发送、中断、审批、监控基线与去重）、Web API（鉴权、Origin、上传、配对限流、WS hello/ping、退出登录）、CLI 手机访问地址推断与一键配对链接（`tests/test_cli.py`）。
+- 单元与集成测试覆盖：配对与令牌、状态锁与原子写、归一化与资产签名、通知（Web Push/ntfy 返回值与过期订阅清理）、app-server 客户端、桥接（分页、发送、中断、审批、监控基线与去重、文件列表与读取边界）、Web API（鉴权、Origin、上传、配对限流、文件接口、WS hello/ping、退出登录）、CLI 手机访问地址推断与一键配对链接（`tests/test_cli.py`）。
 - `scripts/smoke.py` 对真实实例做端到端冒烟：只读检查（health/info/pair/me/projects/threads/turns 分页/目录浏览/WS hello+ping），可选 `--message` 创建真实廉价轮次并等待流式完成，`--interrupt-message` 验证中断，默认结束注销临时设备。
 - 本地（非 POSIX）运行时，依赖 `fcntl` 的少数用例会跳过，其余照常运行。
 
 ## 10. Android 应用壳（v0.2.0）
 
-`android/` 是独立的 Gradle 工程（namespace / applicationId `xyz.tidez.pocketdex`，compileSdk 35、minSdk 26、versionCode 4，`versionName` 与 `pocketdex.VERSION` 保持一致），**不含任何前端业务代码**，只负责把服务器下发的 PWA 装进 WebView，并提供原生配置入口。
+`android/` 是独立的 Gradle 工程（namespace / applicationId `xyz.tidez.pocketdex`，compileSdk 35、minSdk 26，`versionCode` 与下文版本记录同步，`versionName` 与 `pocketdex.VERSION` 保持一致），**不含任何前端业务代码**，只负责把服务器下发的 PWA 装进 WebView，并提供原生配置入口。
 
 | 组件 | 职责 |
 | --- | --- |

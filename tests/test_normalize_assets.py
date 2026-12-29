@@ -97,6 +97,25 @@ class AssetTests(unittest.TestCase):
         self.assertIsNone(self.assets.local_image_url("shot.png"))
         self.assertIsNone(self.assets.local_image_url("https://example.com/a.png"))
 
+    def test_local_file_url_and_verification(self):
+        note = self.home / "paper.pdf"
+        note.write_bytes(b"%PDF-1.4\n")
+        url = self.assets.local_file_url(str(note))
+        self.assertIsNotNone(url)
+        self.assertTrue(url.startswith("/api/local-file?path="))
+        query = parse_qs(urlsplit(url).query)
+        self.assertEqual(self.assets.verify_local_file_request(query["path"][0], query["sig"][0]), note.resolve())
+        self.assertIsNone(self.assets.verify_local_file_request(query["path"][0], query["sig"][0][:-1]))
+        self.assertIsNone(self.assets.verify_local_file_request(str(self.local_png.resolve()), query["sig"][0]))
+        # Image signatures cannot be reused as raw-file signatures and vice versa.
+        image_url = self.assets.local_image_url(str(self.local_png))
+        image_query = parse_qs(urlsplit(image_url).query)
+        self.assertIsNone(self.assets.verify_local_file_request(str(self.local_png.resolve()), image_query["sig"][0]))
+        self.assertIsNone(self.assets.verify_local_request(str(note.resolve()), query["sig"][0]))
+        self.assertIsNone(self.assets.local_file_url(str(self.home)))
+        self.assertIsNone(self.assets.local_file_url("paper.pdf"))
+        self.assertIsNone(self.assets.local_file_url(str(self.home / "missing.pdf")))
+
     @unittest.skipIf(os.name == "nt", "Windows temp dir lives under HOME; needs POSIX /tmp")
     def test_local_image_outside_home_rejected(self):
         with tempfile.TemporaryDirectory() as outside:
@@ -133,6 +152,22 @@ class AssetTests(unittest.TestCase):
         self.assertIn("![尖括号](/api/local-image?path=", lines[5])
         # Text without markdown images is returned unchanged.
         self.assertEqual(self.assets.rewrite_markdown_images("plain"), "plain")
+
+    def test_rewrite_markdown_images_relative_to_base_dir(self):
+        docs = self.home / "docs"
+        docs.mkdir()
+        (docs / "pic.png").write_bytes(PNG_BYTES)
+        text = (
+            "![相对](pic.png) ![上级](../shot.png) ![远程](https://example.com/a.png)\n"
+            '<p align="center"><img src="pic.png" width="10">'
+            '<img src="https://example.com/b.png"></p>'
+        )
+        rewritten = self.assets.rewrite_markdown_images(text, base_dir=docs)
+        self.assertEqual(rewritten.count("/api/local-image?path="), 3)
+        self.assertIn("https://example.com/a.png", rewritten)
+        self.assertIn("https://example.com/b.png", rewritten)
+        self.assertIn("![相对](", rewritten)
+        self.assertIn("<img src=\"/api/local-image?path=", rewritten)
 
 
 class NormalizeTests(unittest.TestCase):

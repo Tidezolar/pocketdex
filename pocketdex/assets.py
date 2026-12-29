@@ -9,6 +9,7 @@ they resolve to regular image files owned by the current user under HOME.
 from __future__ import annotations
 
 from pathlib import Path
+import html
 import os
 import re
 import secrets
@@ -22,6 +23,7 @@ IMAGE_EXTENSIONS = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/j
                     ".webp": "image/webp", ".gif": "image/gif"}
 MIME_EXTENSIONS = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}
 MARKDOWN_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\(\s*(<[^>]+>|[^)\s]+)(\s+\"[^\"]*\")?\s*\)")
+HTML_IMAGE_RE = re.compile(r'(<img\b[^>]*?\bsrc=)(["\'])([^"\']+)\2', re.IGNORECASE)
 
 
 def sniff_image(data: bytes) -> tuple[str, str] | None:
@@ -107,8 +109,8 @@ class AssetStore:
             return None
         return self.asset_path(asset_id)
 
-    # -- local images ----------------------------------------------------
-    def _resolve_local_file(self, raw_path: str) -> Path | None:
+    # -- local images & files --------------------------------------------
+    def _resolve_local_regular_file(self, raw_path: str) -> Path | None:
         value = (raw_path or "").strip()
         if not value:
             return None
@@ -136,7 +138,11 @@ class AssetStore:
             return None
         if hasattr(os, "getuid") and info.st_uid != os.getuid():
             return None
-        if resolved.suffix.lower() not in IMAGE_EXTENSIONS:
+        return resolved
+
+    def _resolve_local_file(self, raw_path: str) -> Path | None:
+        resolved = self._resolve_local_regular_file(raw_path)
+        if resolved is None or resolved.suffix.lower() not in IMAGE_EXTENSIONS:
             return None
         return resolved
 
@@ -157,10 +163,33 @@ class AssetStore:
             return None
         return resolved
 
+    def local_file_url(self, raw_path: str) -> str | None:
+        resolved = self._resolve_local_regular_file(raw_path)
+        if resolved is None:
+            return None
+        value = str(resolved)
+        signature = sign_value(self._secret(), "file", value)
+        return f"/api/local-file?path={quote(value, safe='')}&sig={signature}"
+
+    def verify_local_file_request(self, raw_path: str, signature: str) -> Path | None:
+        value = (raw_path or "").strip()
+        if not verify_signature(self._secret(), "file", value, signature or ""):
+            return None
+        resolved = self._resolve_local_regular_file(value)
+        if resolved is None or str(resolved) != value:
+            return None
+        return resolved
+
     # -- markdown rewriting ----------------------------------------------
-    def rewrite_markdown_images(self, text: str) -> str:
-        if not text or "![" not in text:
+    def rewrite_markdown_images(self, text: str, base_dir: Path | str | None = None) -> str:
+        if not text or ("![" not in text and "<img" not in text.lower()):
             return text
+        base = None
+        if base_dir is not None:
+            try:
+                base = Path(base_dir).resolve()
+            except (OSError, RuntimeError):
+                base = None
         lines = text.split("\n")
         in_fence = False
         fence_marker = ""
@@ -176,20 +205,38 @@ class AssetStore:
                     in_fence = False
                 out.append(line)
                 continue
-            if in_fence or "![" not in line:
+            if in_fence or ("![" not in line and "<img" not in line.lower()):
                 out.append(line)
                 continue
-            out.append(MARKDOWN_IMAGE_RE.sub(self._rewrite_match, line))
+            line = MARKDOWN_IMAGE_RE.sub(lambda m: self._rewrite_match(m, base), line)
+            line = HTML_IMAGE_RE.sub(lambda m: self._rewrite_html_match(m, base), line)
+            out.append(line)
         return "\n".join(out)
 
-    def _rewrite_match(self, match: re.Match) -> str:
+    def _rewrite_match(self, match: re.Match, base_dir: Path | None = None) -> str:
         alt, target, extra = match.group(1), match.group(2), match.group(3) or ""
         if target.startswith("<") and target.endswith(">"):
             target = target[1:-1]
         lowered = target.lower()
         if lowered.startswith(("http://", "https://", "data:", "/api/", "blob:")):
             return match.group(0)
-        url = self.local_image_url(target)
+        candidate = target
+        if base_dir is not None and not target.startswith(("/", "~", "file://")):
+            candidate = str(base_dir / target)
+        url = self.local_image_url(candidate)
         if not url:
             return match.group(0)
         return f"![{alt}]({url}{extra})"
+
+    def _rewrite_html_match(self, match: re.Match, base_dir: Path | None = None) -> str:
+        prefix, quote_char, target = match.group(1), match.group(2), match.group(3)
+        lowered = target.lower()
+        if lowered.startswith(("http://", "https://", "data:", "/api/", "blob:")):
+            return match.group(0)
+        candidate = target
+        if base_dir is not None and not target.startswith(("/", "~", "file://")):
+            candidate = str(base_dir / target)
+        url = self.local_image_url(candidate)
+        if not url:
+            return match.group(0)
+        return f"{prefix}{quote_char}{html.escape(url, quote=True)}{quote_char}"

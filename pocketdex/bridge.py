@@ -7,14 +7,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import mimetypes
 import os
 from pathlib import Path
 import re
+import stat
 import time
 
 from . import VERSION
 from .app_server import AppServerClient, AppServerDisconnected, AppServerError, RpcError
-from .assets import AssetStore
+from .assets import AssetStore, IMAGE_EXTENSIONS
 from .config import Config
 from .events import EventBus
 from .normalize import normalize_item, normalize_turn, thread_summary, turn_error_text, turn_final_text
@@ -27,6 +29,12 @@ THREAD_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,100}$")
 TERMINAL = ("completed", "failed", "interrupted")
 MAX_TEXT_LENGTH = 50000
 MAX_IMAGES_PER_MESSAGE = 8
+MAX_FILE_VIEW_BYTES = 512 * 1024
+MAX_FILE_LIST = 500
+MARKDOWN_EXTENSIONS = {".md", ".markdown", ".mdown", ".mkd", ".mdx"}
+PDF_EXTENSIONS = {".pdf"}
+VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov", ".m4v", ".mkv", ".ogv"}
+AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a", ".ogg", ".oga", ".flac", ".aac"}
 
 
 class BridgeError(Exception):
@@ -66,6 +74,36 @@ def optional_directory(value) -> str | None:
         return str(safe_directory(value))
     except BridgeError:
         return None
+
+
+def safe_user_path(value) -> Path:
+    """Resolve a regular file or directory owned by the user under HOME."""
+    home = Path.home().resolve()
+    if not isinstance(value, str) or not value.strip():
+        raise BridgeError("路径不能为空", 400, "invalid_path")
+    raw = value.strip()
+    try:
+        path = Path(raw).expanduser()
+        if not path.is_absolute():
+            raise BridgeError("路径必须是绝对路径", 400, "invalid_path")
+        resolved = path.resolve(strict=True)
+    except BridgeError:
+        raise
+    except (OSError, RuntimeError):
+        raise BridgeError("文件或目录不存在", 404, "not_found")
+    try:
+        resolved.relative_to(home)
+    except ValueError:
+        raise BridgeError("只能访问用户主目录下的文件", 403, "outside_home")
+    try:
+        info = resolved.stat()
+    except OSError:
+        raise BridgeError("无法访问该文件", 400, "invalid_path")
+    if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+        raise BridgeError("不支持查看该类型的文件", 400, "unsupported_file")
+    if hasattr(os, "getuid") and info.st_uid != os.getuid():
+        raise BridgeError("文件所有者不匹配", 403, "owner_mismatch")
+    return resolved
 
 
 def validate_thread_id(tid) -> str:
@@ -463,6 +501,105 @@ class Bridge:
             "dirs": children[:200],
             "truncated": truncated,
         }
+
+    # -- server files ----------------------------------------------------
+    def list_files(self, raw_path: str) -> dict:
+        home = Path.home().resolve()
+        path = safe_user_path(raw_path)
+        if not path.is_dir():
+            raise BridgeError("不是目录", 400, "not_directory")
+        try:
+            children = list(path.iterdir())
+        except OSError:
+            raise BridgeError("无法读取该目录", 400, "invalid_path")
+        entries: list[dict] = []
+        for child in children:
+            if child.name.startswith("."):
+                continue
+            try:
+                resolved = child.resolve(strict=True)
+                resolved.relative_to(home)
+                info = resolved.stat()
+                if hasattr(os, "getuid") and info.st_uid != os.getuid():
+                    continue
+                if stat.S_ISDIR(info.st_mode):
+                    kind = "dir"
+                elif stat.S_ISREG(info.st_mode):
+                    kind = "file"
+                else:
+                    continue
+            except (OSError, ValueError, RuntimeError):
+                continue
+            item = {
+                "name": child.name,
+                "path": str(resolved),
+                "type": kind,
+                "mtime": int(info.st_mtime),
+            }
+            if kind == "file":
+                item["size"] = int(info.st_size)
+                item["ext"] = resolved.suffix.lower().lstrip(".")
+            entries.append(item)
+        entries.sort(key=lambda item: (item["type"] != "dir", item["name"].casefold()))
+        truncated = len(entries) > MAX_FILE_LIST
+        return {
+            "path": str(path),
+            "name": path.name or str(path),
+            "parent": str(path.parent) if path != home else None,
+            "is_home": path == home,
+            "entries": entries[:MAX_FILE_LIST],
+            "truncated": truncated,
+        }
+
+    def read_file(self, raw_path: str) -> dict:
+        home = Path.home().resolve()
+        path = safe_user_path(raw_path)
+        info = path.stat()
+        base = {
+            "path": str(path),
+            "name": path.name,
+            "parent": str(path.parent) if path != home else None,
+            "size": int(info.st_size),
+            "mtime": int(info.st_mtime),
+        }
+        if path.is_dir():
+            return {**base, "kind": "dir"}
+        ext = path.suffix.lower()
+        if ext in IMAGE_EXTENSIONS:
+            url = self.assets.local_image_url(str(path))
+            if url:
+                return {**base, "kind": "image", "mime": self.assets.mime_for(path), "url": url, "language": ""}
+        for kind, extensions in (("pdf", PDF_EXTENSIONS), ("video", VIDEO_EXTENSIONS), ("audio", AUDIO_EXTENSIONS)):
+            if ext in extensions:
+                url = self.assets.local_file_url(str(path))
+                if url:
+                    mime = mimetypes.guess_type(str(path))[0] or {
+                        "pdf": "application/pdf", "video": "video/mp4", "audio": "audio/mpeg",
+                    }[kind]
+                    return {**base, "kind": kind, "mime": mime, "url": url, "language": ""}
+        try:
+            with path.open("rb") as stream:
+                data = stream.read(MAX_FILE_VIEW_BYTES + 1)
+        except OSError:
+            raise BridgeError("无法读取该文件", 400, "read_failed")
+        truncated = len(data) > MAX_FILE_VIEW_BYTES
+        if truncated:
+            data = data[:MAX_FILE_VIEW_BYTES]
+        if b"\x00" in data:
+            return {**base, "kind": "binary", "truncated": False, "reason": "二进制文件",
+                    "url": self.assets.local_file_url(str(path))}
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = data.decode("utf-8", errors="replace")
+            if text.count("\ufffd") > max(8, len(text) * 0.02):
+                return {**base, "kind": "binary", "truncated": False, "reason": "不是 UTF-8 文本文件",
+                        "url": self.assets.local_file_url(str(path))}
+        if ext in MARKDOWN_EXTENSIONS:
+            text = self.assets.rewrite_markdown_images(text, base_dir=path.parent)
+            return {**base, "kind": "markdown", "content": text, "truncated": truncated, "language": "markdown"}
+        language = ext.lstrip(".") or "text"
+        return {**base, "kind": "text", "content": text, "truncated": truncated, "language": language}
 
     def add_project(self, raw_path: str) -> dict:
         resolved = str(safe_directory(raw_path))

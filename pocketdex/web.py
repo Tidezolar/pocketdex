@@ -5,9 +5,10 @@ import asyncio
 import gzip
 import json
 import logging
+import mimetypes
 import time
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from aiohttp import WSMsgType, web
 
@@ -124,7 +125,7 @@ def create_app(
         response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
         if request.path.startswith("/api/"):
             response.headers.setdefault("Cache-Control", "no-store")
-        elif not request.path.startswith("/api/assets/") and request.path != "/api/local-image":
+        elif not request.path.startswith("/api/assets/") and request.path not in ("/api/local-image", "/api/local-file"):
             response.headers.setdefault("Content-Security-Policy", CSP)
         return response
 
@@ -132,7 +133,7 @@ def create_app(
     async def auth_middleware(request: web.Request, handler):
         path = request.path
         if (not path.startswith("/api/") or path in PUBLIC_API or path == "/api/ws"
-                or path.startswith("/api/assets/") or path == "/api/local-image"):
+                or path.startswith("/api/assets/") or path in ("/api/local-image", "/api/local-file")):
             return await handler(request)
         header = request.headers.get("Authorization", "")
         token = header[7:].strip() if header.lower().startswith("bearer ") else ""
@@ -247,6 +248,14 @@ def create_app(
         raw_path = request.query.get("path") or None
         return web.json_response(await asyncio.to_thread(bridge.browse_dirs, raw_path))
 
+    async def api_files(request: web.Request):
+        raw_path = request.query.get("path") or ""
+        return web.json_response(await asyncio.to_thread(bridge.list_files, raw_path))
+
+    async def api_file_read(request: web.Request):
+        raw_path = request.query.get("path") or ""
+        return web.json_response(await asyncio.to_thread(bridge.read_file, raw_path))
+
     # -- threads ---------------------------------------------------------
     async def api_threads(request: web.Request):
         cwd = request.query.get("cwd") or None
@@ -355,6 +364,20 @@ def create_app(
             raise BridgeError("图片不存在或链接已失效", 404, "local_image_not_found")
         return web.FileResponse(path, headers={
             "Content-Type": assets.mime_for(path),
+            "Cache-Control": "private, max-age=3600",
+        })
+
+    async def api_local_file(request: web.Request):
+        raw_path = request.query.get("path") or ""
+        signature = request.query.get("sig") or ""
+        path = await asyncio.to_thread(assets.verify_local_file_request, raw_path, signature)
+        if path is None:
+            raise BridgeError("文件不存在或链接已失效", 404, "local_file_not_found")
+        mime = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+        filename = quote(path.name, safe="")
+        return web.FileResponse(path, headers={
+            "Content-Type": mime,
+            "Content-Disposition": f"inline; filename*=UTF-8''{filename}",
             "Cache-Control": "private, max-age=3600",
         })
 
@@ -552,6 +575,8 @@ def create_app(
     app.router.add_post("/api/projects", api_project_add)
     app.router.add_delete("/api/projects", api_project_remove)
     app.router.add_get("/api/fs/dirs", api_fs_dirs)
+    app.router.add_get("/api/files", api_files)
+    app.router.add_get("/api/files/read", api_file_read)
 
     app.router.add_get("/api/threads", api_threads)
     app.router.add_get("/api/threads/{tid}", api_thread)
@@ -567,6 +592,7 @@ def create_app(
     app.router.add_post("/api/uploads", api_upload)
     app.router.add_get("/api/assets/{asset_id}", api_asset)
     app.router.add_get("/api/local-image", api_local_image)
+    app.router.add_get("/api/local-file", api_local_file)
 
     app.router.add_get("/api/notifications/status", api_notifications_status)
     app.router.add_get("/api/notifications/vapid", api_notifications_vapid)

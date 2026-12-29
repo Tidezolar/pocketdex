@@ -1,6 +1,7 @@
 // Markdown rendering (marked + DOMPurify) and post-processing (highlight.js, code copy, table scroll, image zoom).
 
 import { esc, openLightbox, copyText } from './ui.js';
+import { fileUrl } from './router.js';
 
 let configured = false;
 
@@ -31,7 +32,43 @@ export function renderMarkdown(text) {
   }
 }
 
-export function enhanceMarkdown(container) {
+function decodeSafe(value) {
+  try { return decodeURIComponent(value); } catch { return value; }
+}
+
+function normalizePosixPath(value) {
+  const parts = [];
+  for (const segment of String(value).split('/')) {
+    if (!segment || segment === '.') continue;
+    if (segment === '..') {
+      if (parts.length) parts.pop();
+      continue;
+    }
+    parts.push(segment);
+  }
+  return `/${parts.join('/')}`;
+}
+
+const NON_LOCAL_PREFIXES = ['http://', 'https://', 'mailto:', 'tel:', 'data:', 'javascript:', 'blob:'];
+
+export function resolveLocalHref(href, basePath = '') {
+  const raw = String(href || '').trim();
+  if (!raw) return null;
+  const lower = raw.toLowerCase();
+  if (NON_LOCAL_PREFIXES.some((prefix) => lower.startsWith(prefix))) return null;
+  if (raw.startsWith('#')) return null;
+  let value = raw;
+  if (lower.startsWith('file://')) value = raw.slice(7);
+  value = decodeSafe(value.split('#')[0].split('?')[0]).trim();
+  if (!value) return null;
+  if (value.startsWith('~/')) return value;
+  if (value.startsWith('/')) return normalizePosixPath(value);
+  const base = String(basePath || '').trim();
+  if (!base) return null;
+  return normalizePosixPath(`${base.replace(/\/+$/, '')}/${value}`);
+}
+
+export function enhanceMarkdown(container, { basePath = '' } = {}) {
   if (!container) return;
 
   container.querySelectorAll('a[href]').forEach((link) => {
@@ -39,7 +76,13 @@ export function enhanceMarkdown(container) {
     if (/^https?:/i.test(href)) {
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
+      return;
     }
+    const localPath = resolveLocalHref(href, basePath);
+    if (!localPath) return;
+    link.setAttribute('href', fileUrl(localPath));
+    link.classList.add('md-local-link');
+    link.dataset.localPath = localPath;
   });
 
   container.querySelectorAll('img').forEach((img) => {

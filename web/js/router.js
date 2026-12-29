@@ -28,3 +28,11 @@ export function projectUrl(path) {
 export function newChatUrl(cwd) {
   return `#/new?cwd=${encodeURIComponent(cwd)}`;
 }
+
+export function filesUrl(path) {
+  return `#/files?path=${encodeURIComponent(path)}`;
+}
+
+export function fileUrl(path) {
+  return `#/file?path=${encodeURIComponent(path)}`;
+}

@@ -126,6 +126,10 @@ export function ChatPage({ root, params, ctx }) {
     return parts.length ? parts[parts.length - 1] : '';
   }
 
+  function currentBasePath() {
+    return (thread && thread.cwd) || cwd || '';
+  }
+
   function updateHeader() {
     const crumb = projectName();
     const title = (thread && thread.title) || '新对话';
@@ -442,7 +446,7 @@ export function ChatPage({ root, params, ctx }) {
       const md = el.querySelector('.md');
       if (md) {
         md.innerHTML = assistantMdHtml(block);
-        enhanceMarkdown(md);
+        enhanceMarkdown(md, { basePath: currentBasePath() });
       }
       const copyBtn = el.querySelector('[data-copy]');
       if (copyBtn) {
@@ -650,7 +654,7 @@ export function ChatPage({ root, params, ctx }) {
       const md = el.querySelector('.md');
       if (md) {
         md.innerHTML = assistantMdHtml(block);
-        enhanceMarkdown(md);
+        enhanceMarkdown(md, { basePath: currentBasePath() });
       }
     } else if (block.type === 'reasoning') {
       refreshReasoningBlock(block);

@@ -241,10 +241,63 @@ a { color: var(--blue); }
 .fab:active { transform: scale(.97); }
 
 /* ---------- project ---------- */
-.project-path-bar { flex: none; padding: 6px 14px; font-size: 11.5px; color: var(--text-3); border-bottom: 1px solid var(--border); overflow-x: auto; white-space: nowrap; }
-.project-path-bar code { font-family: var(--mono); }
+.project-path-bar {
+  flex: none; display: flex; align-items: center; gap: 10px; padding: 6px 14px;
+  font-size: 11.5px; color: var(--text-3); border-bottom: 1px solid var(--border); white-space: nowrap;
+}
+.project-path-bar code { font-family: var(--mono); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.project-path-bar .mini-btn { flex: none; }
 .project-page .page-body { padding-top: 14px; }
 .project-page .thread-list { max-width: 760px; margin: 0 auto; }
+
+/* ---------- server files ---------- */
+.file-list { max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; gap: 6px; }
+.file-row {
+  display: flex; width: 100%; align-items: center; gap: 10px; padding: 10px 12px;
+  border-radius: var(--radius); border: 1px solid var(--border); background: var(--surface);
+  color: var(--text); text-align: left; font: inherit; cursor: pointer;
+}
+.file-row:active { background: var(--surface-2); }
+.file-row-icon {
+  width: 36px; height: 36px; border-radius: 10px; background: var(--surface-2);
+  color: var(--text-2); display: flex; align-items: center; justify-content: center; flex: none;
+}
+.file-row-icon.is-dir { background: var(--accent-soft); color: var(--blue); }
+.file-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.file-row-name { font-size: 14.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-row-meta { font-size: 11.5px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-row-chev { color: var(--text-3); flex: none; }
+.file-row-parent .file-row-icon { background: transparent; }
+.file-row-parent .file-row-name { color: var(--text-2); font-weight: 550; }
+.file-notice {
+  display: flex; align-items: center; gap: 8px; margin: 6px auto 0; padding: 8px 12px;
+  max-width: 880px; border-radius: 10px; background: color-mix(in srgb, var(--amber) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--amber) 35%, transparent); color: var(--amber); font-size: 12.5px;
+}
+.file-meta-bar {
+  max-width: 880px; margin: 0 auto 8px; display: flex; flex-wrap: wrap; gap: 6px 12px;
+  font-size: 11.5px; color: var(--text-3);
+}
+.file-doc {
+  max-width: 880px; margin: 0 auto; padding: 16px 18px 20px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+}
+.file-doc.md { font-size: 14.5px; line-height: 1.7; }
+.file-doc.md > :first-child { margin-top: 0; }
+.file-image-doc { text-align: center; }
+.file-image-doc img.md-img { margin: 0 auto; max-height: 72vh; object-fit: contain; }
+.file-media-doc { display: flex; justify-content: center; align-items: center; }
+.file-media-doc video { width: 100%; max-height: 72vh; border-radius: 10px; background: #000; }
+.file-media-doc audio { width: 100%; }
+.file-external-card { max-width: 560px; margin: 24px auto 0; padding: 26px 20px; text-align: center; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+.file-external-icon { width: 52px; height: 52px; margin: 0 auto 10px; display: flex; align-items: center; justify-content: center; border-radius: 14px; background: var(--surface-2); color: var(--text-2); }
+.file-external-title { font-size: 16px; font-weight: 650; }
+.file-external-sub { margin-top: 4px; font-size: 12.5px; color: var(--text-3); word-break: break-all; }
+.file-external-hint { margin: 12px 0 16px; font-size: 13px; color: var(--text-2); }
+.file-external-link { text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
+.file-page .empty-state .file-external-link { margin-top: 14px; text-decoration: none; }
+.file-page .file-notice { margin-left: auto; margin-right: auto; }
+.file-viewer { padding-top: 12px; }
 
 /* ---------- chat ---------- */
 .chat-page { position: relative; }

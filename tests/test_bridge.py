@@ -214,6 +214,85 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(BridgeError):
             self.bridge.browse_dirs(str(self.home / "nope"))
 
+    def test_list_and_read_server_files(self):
+        docs = self.project_a / "docs"
+        docs.mkdir()
+        (docs / "pic.png").write_bytes(PNG_BYTES)
+        (docs / "guide.md").write_text("# 指南\n\n[说明](notes.txt)\n\n![图](pic.png)\n", encoding="utf-8")
+        (docs / "notes.txt").write_text("hello 服务器文件\n", encoding="utf-8")
+        (docs / "blob.bin").write_bytes(b"\x00\x01\x02binary")
+        (docs / "paper.pdf").write_bytes(b"%PDF-1.4\n%fake\n")
+        (docs / "clip.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42")
+        (docs / "big.log").write_text("A" * 600_000, encoding="utf-8")
+        (docs / ".secret").write_text("hidden", encoding="utf-8")
+
+        root_view = self.bridge.list_files(str(self.project_a))
+        self.assertEqual([entry["name"] for entry in root_view["entries"]], ["docs"])
+        self.assertEqual(root_view["entries"][0]["type"], "dir")
+        self.assertEqual(root_view["parent"], str(self.home))
+        docs_view = self.bridge.list_files(str(docs))
+        names = [entry["name"] for entry in docs_view["entries"]]
+        self.assertEqual(names, ["big.log", "blob.bin", "clip.mp4", "guide.md", "notes.txt", "paper.pdf", "pic.png"])
+        self.assertNotIn(".secret", names)
+        pic = next(entry for entry in docs_view["entries"] if entry["name"] == "pic.png")
+        self.assertEqual(pic["type"], "file")
+        self.assertEqual(pic["ext"], "png")
+        self.assertEqual(pic["size"], len(PNG_BYTES))
+
+        md = self.bridge.read_file(str(docs / "guide.md"))
+        self.assertEqual(md["kind"], "markdown")
+        self.assertFalse(md["truncated"])
+        self.assertIn("![图](/api/local-image?path=", md["content"])
+        self.assertIn("[说明](notes.txt)", md["content"])
+
+        text = self.bridge.read_file(str(docs / "notes.txt"))
+        self.assertEqual(text["kind"], "text")
+        self.assertEqual(text["language"], "txt")
+        self.assertEqual(text["content"], "hello 服务器文件\n")
+
+        image = self.bridge.read_file(str(docs / "pic.png"))
+        self.assertEqual(image["kind"], "image")
+        self.assertEqual(image["mime"], "image/png")
+        self.assertTrue(image["url"].startswith("/api/local-image?path="))
+
+        binary = self.bridge.read_file(str(docs / "blob.bin"))
+        self.assertEqual(binary["kind"], "binary")
+        self.assertNotIn("content", binary)
+        self.assertTrue(binary["url"].startswith("/api/local-file?path="))
+
+        pdf = self.bridge.read_file(str(docs / "paper.pdf"))
+        self.assertEqual(pdf["kind"], "pdf")
+        self.assertEqual(pdf["mime"], "application/pdf")
+        self.assertTrue(pdf["url"].startswith("/api/local-file?path="))
+        video = self.bridge.read_file(str(docs / "clip.mp4"))
+        self.assertEqual(video["kind"], "video")
+        self.assertEqual(video["mime"], "video/mp4")
+        self.assertTrue(video["url"].startswith("/api/local-file?path="))
+
+        big = self.bridge.read_file(str(docs / "big.log"))
+        self.assertEqual(big["kind"], "text")
+        self.assertTrue(big["truncated"])
+        self.assertEqual(len(big["content"]), 512 * 1024)
+
+        as_dir = self.bridge.read_file(str(docs))
+        self.assertEqual(as_dir["kind"], "dir")
+
+        with self.assertRaises(BridgeError) as ctx:
+            self.bridge.list_files(str(docs / "notes.txt"))
+        self.assertEqual(ctx.exception.code, "not_directory")
+        with self.assertRaises(BridgeError) as ctx:
+            self.bridge.read_file(str(self.outside))
+        self.assertEqual(ctx.exception.status, 403)
+        with self.assertRaises(BridgeError) as ctx:
+            self.bridge.list_files(str(self.outside))
+        self.assertEqual(ctx.exception.status, 403)
+        with self.assertRaises(BridgeError) as ctx:
+            self.bridge.read_file(str(self.home / "missing.txt"))
+        self.assertEqual(ctx.exception.status, 404)
+        with self.assertRaises(BridgeError) as ctx:
+            self.bridge.read_file("relative.txt")
+        self.assertEqual(ctx.exception.code, "invalid_path")
+
     # -- thread / turns ---------------------------------------------------
     async def test_get_thread_and_turns_pagination(self):
         thread = await self.bridge.get_thread("thr_alpha_1")

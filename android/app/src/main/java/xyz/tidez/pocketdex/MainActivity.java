@@ -499,5 +499,14 @@ public class MainActivity extends Activity {
                 if (webView != null) webView.reload();
             });
         }
+
+        @JavascriptInterface
+        public void openExternalUrl(String url) {
+            if (url == null || url.isEmpty()) return;
+            Uri uri = Uri.parse(url);
+            String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+            if (!scheme.equals("http") && !scheme.equals("https")) return;
+            runOnUiThread(() -> openExternal(uri));
+        }
     }
 }

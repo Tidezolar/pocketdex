@@ -1,6 +1,6 @@
 /* PocketDex service worker: app-shell cache + Web Push + notification click. */
 
-const VERSION = 'pocketdex-v0.5.2';
+const VERSION = 'pocketdex-v0.6.0';
 const SHELL = [
   '/',
   '/manifest.webmanifest',
@@ -22,6 +22,7 @@ const SHELL = [
   '/static/js/pages/home.js',
   '/static/js/pages/project.js',
   '/static/js/pages/chat.js',
+  '/static/js/pages/files.js',
   '/static/js/pages/settings.js',
   '/static/icons/icon-192.png',
   '/static/icons/icon-512.png',

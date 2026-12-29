@@ -2,7 +2,7 @@
 
 import { api } from '../api.js';
 import { esc, icon, toast } from '../ui.js';
-import { navigate, chatUrl, projectUrl, newChatUrl } from '../router.js';
+import { navigate, chatUrl, projectUrl, newChatUrl, filesUrl } from '../router.js';
 import { openDirPicker } from '../dirpicker.js';
 import { threadItemHtml, threadSkeletonHtml } from '../threadlist.js';
 
@@ -16,6 +16,7 @@ export function HomePage({ root, ctx }) {
         </div>
         <div class="topbar-actions">
           <span class="conn-pill" id="conn-pill"><span class="conn-dot"></span><span class="conn-text">连接中</span></span>
+          <button class="icon-btn" id="go-files" type="button" aria-label="服务器文件" title="服务器文件">${icon('folder', 19)}</button>
           <button class="icon-btn" id="go-settings" type="button" aria-label="设置">${icon('settings', 20)}</button>
         </div>
       </header>
@@ -168,6 +169,7 @@ export function HomePage({ root, ctx }) {
     });
   }
 
+  $('#go-files').addEventListener('click', () => navigate(filesUrl('~')));
   $('#go-settings').addEventListener('click', () => navigate('/settings'));
   $('#new-chat-btn').addEventListener('click', () => {
     // Prefer the most recently used project; otherwise just use home cwd.

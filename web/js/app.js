@@ -9,6 +9,7 @@ import { toast } from './ui.js';
 import { HomePage } from './pages/home.js';
 import { ProjectPage } from './pages/project.js';
 import { ChatPage } from './pages/chat.js';
+import { FilesPage, FilePage } from './pages/files.js';
 import { SettingsPage } from './pages/settings.js';
 import { PairPage } from './pages/pair.js';
 
@@ -53,6 +54,8 @@ const routes = {
   project: ProjectPage,
   chat: ChatPage,
   new: ChatPage,
+  files: FilesPage,
+  file: FilePage,
   settings: SettingsPage,
   pair: PairPage,
 };

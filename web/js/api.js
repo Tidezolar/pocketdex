@@ -81,6 +81,8 @@ export const api = {
   addProject: (path) => request('POST', '/api/projects', { body: { path } }),
   removeProject: (path) => request('DELETE', '/api/projects', { body: { path } }),
   dirs: (path) => request('GET', `/api/fs/dirs${path ? `?path=${encodeURIComponent(path)}` : ''}`),
+  files: (path) => request('GET', `/api/files?path=${encodeURIComponent(path)}`),
+  readFile: (path) => request('GET', `/api/files/read?path=${encodeURIComponent(path)}`),
 
   threads: (cwd) => request('GET', `/api/threads${cwd ? `?cwd=${encodeURIComponent(cwd)}` : ''}`),
   thread: (id) => request('GET', `/api/threads/${encodeURIComponent(id)}`),

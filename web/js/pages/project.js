@@ -2,7 +2,7 @@
 
 import { api } from '../api.js';
 import { esc, icon, toast } from '../ui.js';
-import { navigate, chatUrl, newChatUrl } from '../router.js';
+import { navigate, chatUrl, newChatUrl, filesUrl } from '../router.js';
 import { threadItemHtml, threadSkeletonHtml } from '../threadlist.js';
 import { confirmSheet } from '../ui.js';
 
@@ -24,7 +24,10 @@ export function ProjectPage({ root, params, ctx }) {
         </div>
         <button class="icon-btn" id="btn-remove" type="button" aria-label="移除项目">${icon('trash', 18)}</button>
       </header>
-      <div class="project-path-bar"><code>${esc(path)}</code></div>
+      <div class="project-path-bar">
+        <code title="${esc(path)}">${esc(path)}</code>
+        <button class="mini-btn" id="btn-files" type="button">${icon('folder', 14)}<span>文件</span></button>
+      </div>
       <main class="page-body" id="project-body">
         <div class="thread-list" id="project-threads">${threadSkeletonHtml(4)}</div>
       </main>
@@ -79,6 +82,7 @@ export function ProjectPage({ root, params, ctx }) {
   }
 
   $('#btn-back').addEventListener('click', () => navigate('/', { replace: true }));
+  $('#btn-files').addEventListener('click', () => navigate(filesUrl(path)));
   $('#new-chat-btn').addEventListener('click', () => navigate(newChatUrl(path)));
   $('#btn-remove').addEventListener('click', async () => {
     const ok = await confirmSheet({

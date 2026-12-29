@@ -339,6 +339,68 @@ class WebApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status, 400)
             self.assertEqual((await response.json())["error"]["code"], "bad_json")
 
+    async def test_server_files_list_and_read(self):
+        token, _ = await self.pair()
+        headers = self.bearer(token)
+        docs = self.project / "docs"
+        docs.mkdir()
+        (docs / "pic.png").write_bytes(PNG_BYTES)
+        (docs / "guide.md").write_text("# 指南\n\n![图](pic.png)\n", encoding="utf-8")
+        (docs / "notes.txt").write_text("server file\n", encoding="utf-8")
+        pdf_bytes = b"%PDF-1.4\n%fake\n"
+        (docs / "paper.pdf").write_bytes(pdf_bytes)
+
+        async with self.session.get(f"{self.base}/api/files", params={"path": str(docs)},
+                                    headers=headers) as response:
+            self.assertEqual(response.status, 200)
+            listing = await response.json()
+        self.assertEqual(listing["path"], str(docs))
+        self.assertEqual([item["name"] for item in listing["entries"]], ["guide.md", "notes.txt", "paper.pdf", "pic.png"])
+        self.assertEqual(listing["parent"], str(self.project))
+
+        async with self.session.get(f"{self.base}/api/files/read", params={"path": str(docs / "guide.md")},
+                                    headers=headers) as response:
+            self.assertEqual(response.status, 200)
+            markdown = await response.json()
+        self.assertEqual(markdown["kind"], "markdown")
+        self.assertIn("![图](/api/local-image?path=", markdown["content"])
+
+        async with self.session.get(f"{self.base}/api/files/read", params={"path": str(docs / "notes.txt")},
+                                    headers=headers) as response:
+            text = await response.json()
+        self.assertEqual(text["kind"], "text")
+        self.assertEqual(text["content"], "server file\n")
+
+        async with self.session.get(f"{self.base}/api/files/read", params={"path": str(docs / "pic.png")},
+                                    headers=headers) as response:
+            image = await response.json()
+        self.assertEqual(image["kind"], "image")
+        async with self.session.get(f"{self.base}{image['url']}") as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(await response.read(), PNG_BYTES)
+
+        async with self.session.get(f"{self.base}/api/files/read", params={"path": str(docs / "paper.pdf")},
+                                    headers=headers) as response:
+            pdf = await response.json()
+        self.assertEqual(pdf["kind"], "pdf")
+        self.assertTrue(pdf["url"].startswith("/api/local-file?path="))
+        async with self.session.get(f"{self.base}{pdf['url']}") as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.headers["Content-Type"], "application/pdf")
+            self.assertEqual(await response.read(), pdf_bytes)
+        async with self.session.get(f"{self.base}/api/local-file", params={"path": str(docs / "paper.pdf")}) as response:
+            self.assertEqual(response.status, 404)
+
+        async with self.session.get(f"{self.base}/api/files", params={"path": str(self.outside)},
+                                    headers=headers) as response:
+            self.assertEqual(response.status, 403)
+            self.assertEqual((await response.json())["error"]["code"], "outside_home")
+        async with self.session.get(f"{self.base}/api/files/read", params={"path": str(self.home / "missing.txt")},
+                                    headers=headers) as response:
+            self.assertEqual(response.status, 404)
+        async with self.session.get(f"{self.base}/api/files", params={"path": str(docs)}) as response:
+            self.assertEqual(response.status, 401)
+
     async def test_threads_turns_messages_interrupt_rename(self):
         token, _ = await self.pair()
         headers = self.bearer(token)
