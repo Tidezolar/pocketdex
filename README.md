@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-v0.5.1-2b2b2b">
+  <img alt="version" src="https://img.shields.io/badge/version-v0.5.2-2b2b2b">
   <img alt="python" src="https://img.shields.io/badge/python-3.11%2B-3776ab">
   <img alt="android" src="https://img.shields.io/badge/android-8.0%2B-3ddc84">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-green">
@@ -115,7 +115,7 @@ python3 -m pocketdex pair
 
 除了把 PWA 添加到主屏幕，也可以安装原生 Android 应用 **PocketDex for Android**（包名 `xyz.tidez.pocketdex`，Android 8.0+）。应用只做两件事：提供原生配置页（服务器地址 + 配对码），并用 WebView 承载服务器下发的界面；对话界面与 PWA 同源，服务器升级后应用内界面自动同步，无需重新安装 APK。
 
-1. 在 [Releases](https://github.com/Tidezolar/pocketdex/releases) 下载 APK（`PocketDex-0.5.1.apk`）并安装；首次安装需允许「安装未知来源应用」。
+1. 在 [Releases](https://github.com/Tidezolar/pocketdex/releases) 下载 APK（`PocketDex-0.5.2.apk`）并安装；首次安装需允许「安装未知来源应用」。
 2. 在服务器上运行 `python3 -m pocketdex pair`：生成一次性配对码（10 分钟内有效），并同时打印**手机访问地址**、**一键配对链接**（`pocketdex://pair?url=…&code=…`）和网页配对链接（`http://<地址>/#/pair?code=…`）。如果只提示「仅监听 127.0.0.1」，用 `./scripts/install.sh --lan` 让手机可直连（或改用 `--url` 指定公网/Tailscale 地址）。
 3. 把「一键配对链接」复制到手机剪贴板，打开 **PocketDex** 点右上角「粘贴」：应用会自动识别链接、填好服务器地址与配对码并直接连接。也可以手动填写：**服务器地址**（如 `http://192.168.1.10:8790`、`https://dex.example.com`，可省略 `http://`），**配对码**可填可不填（留空则进入应用后在配对页输入），点「连接服务器」。
 4. 应用请求 `GET /api/health` 确认服务器可达后进入应用：已填配对码时自动预填到应用内配对页，默认设备名「Android 手机」（可修改），点「配对并连接」进入首页。之后再次打开应用会直接进入主界面；需要换服务器时，在「设置 → Android 应用 → 更换服务器」回到原生配置页（已预填当前地址）。
@@ -270,6 +270,7 @@ tools/                图标生成脚本（PWA 与 Android）
 
 | 版本 | 更新内容 |
 | --- | --- |
+| v0.5.2 | 优化对话加载与思考过程展示：打开对话时历史接口使用 `lite=1` 精简载荷，命令输出改为展开时按需获取（新增 `GET /api/threads/{tid}/items/{item_id}?turn_id=` 详情接口），折叠的命令/文件/工具卡片不再预先渲染正文，首屏批量挂载 DOM；API JSON 响应支持 gzip 压缩。同一轮内零散的思考条目合并成一张「思考过程 · N 步」折叠卡片，默认只显示步数，展开后按去重后的简洁步骤列表展示，不再直接展示原始推理正文。Web 静态资源缓存版本同步更新。 |
 | v0.5.1 | 修复首页顶部「下拉刷新」指示器一直显示并旋转的问题：指示器默认隐藏，只有从顶部下拉时才出现，拉过阈值显示「松开刷新」，松手刷新时显示「刷新中…」，完成后隐藏；同时让首页加载返回可等待的 Promise，避免刷新指示器提前消失。Web 静态资源缓存版本同步更新，服务端更新后手机刷新/重开应用即可生效。 |
 | v0.5.0 | 跳板机（ProxyJump 两跳）支持：`pocketdex ssh-pair` 新增 `--target HOST:PORT` 与 `--target-user`；目标服务器 `authorized_keys` 中的受限公钥升级为组合 `permitopen`（PocketDex 端口 + 目标 sshd 地址），独立跳板机另打印一条只允许转发到目标 sshd 的 `pocketdex-android-jump` 公钥行；配对链接追加 `ssh_target_host / ssh_target_port / ssh_target_user`。Android 应用内实现两跳 SSH 隧道：先登录跳板机并从跳板机打开到目标 sshd 的转发通道，再在目标会话上把本地 `127.0.0.1:18790` 转发到 `127.0.0.1:8790`；配置页 SSH 区块新增「目标服务器」主机 / 端口与用户名，粘贴链接自动填入，启动、重试与回前台自动重连。适用于与电脑 `~/.ssh/config` 相同、需要 `ProxyJump` 才能连到服务器 sshd 的场景。 |
 | v0.4.0 | Android 内置 SSH 通道：新增 `pocketdex ssh-pair --gateway host:port`，生成/复用专用受限 ECDSA 密钥（仅允许转发到 `127.0.0.1:8790`，不能登录 shell）、追加到 `authorized_keys` 并打印含 `ssh_host / ssh_port / ssh_user / ssh_key` 的一键配对链接；Android 配置页识别该链接后自动勾选「通过 SSH 通道连接」并填好网关、用户名与密钥（也支持手动填写网关与密码）；应用内用 JSch 建立 SSH 端口转发（本地 `127.0.0.1:18790` → 服务器 `127.0.0.1:8790`），启动、重试与回前台自动重连，首次连接以 TOFU 记住主机指纹。面向服务器在校园网 / 内网、只能经 SSH 网关访问的场景，手机无需 Termux 或额外中转。 |

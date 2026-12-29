@@ -84,11 +84,16 @@ export const api = {
 
   threads: (cwd) => request('GET', `/api/threads${cwd ? `?cwd=${encodeURIComponent(cwd)}` : ''}`),
   thread: (id) => request('GET', `/api/threads/${encodeURIComponent(id)}`),
-  turns: (id, { cursor = null, limit = 8 } = {}) => {
+  turns: (id, { cursor = null, limit = 8, lite = false } = {}) => {
     const query = new URLSearchParams({ limit: String(limit) });
     if (cursor) query.set('cursor', cursor);
+    if (lite) query.set('lite', '1');
     return request('GET', `/api/threads/${encodeURIComponent(id)}/turns?${query.toString()}`);
   },
+  item: (id, turnId, itemId) => request(
+    'GET',
+    `/api/threads/${encodeURIComponent(id)}/items/${encodeURIComponent(itemId)}?turn_id=${encodeURIComponent(turnId || '')}`,
+  ),
   sendMessage: (id, payload) => request('POST', `/api/threads/${encodeURIComponent(id)}/messages`, { body: payload, timeout: 60000 }),
   interrupt: (id) => request('POST', `/api/threads/${encodeURIComponent(id)}/interrupt`, { body: {} }),
   rename: (id, name) => request('POST', `/api/threads/${encodeURIComponent(id)}/rename`, { body: { name } }),

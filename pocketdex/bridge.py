@@ -507,11 +507,12 @@ class Bridge:
             summary["status"] = "active"
         return {"thread": summary, "active_turn_id": active_turn_id}
 
-    async def get_turns(self, tid: str, limit: int = 8, cursor: str | None = None) -> dict:
+    async def get_turns(self, tid: str, limit: int = 8, cursor: str | None = None,
+                        lite: bool = False) -> dict:
         validate_thread_id(tid)
         page = await self._turns_page(tid, limit=limit, cursor=cursor, view="full")
         raw_turns = [turn for turn in (page.get("data") or []) if isinstance(turn, dict)]
-        turns = [normalize_turn(turn, self.assets) for turn in raw_turns]
+        turns = [normalize_turn(turn, self.assets, lite=lite) for turn in raw_turns]
         turns.reverse()
         active_turn_id = None
         for turn in raw_turns:
@@ -525,6 +526,42 @@ class Bridge:
             "backwards_cursor": page.get("backwardsCursor"),
             "active_turn_id": active_turn_id,
         }
+
+    async def get_item(self, tid: str, turn_id: str, item_id: str) -> dict:
+        """Fetch one item's full detail (used to lazily load large command output)."""
+        validate_thread_id(tid)
+        if not isinstance(turn_id, str) or not turn_id.strip() or not isinstance(item_id, str) or not item_id.strip():
+            raise BridgeError("缺少要查看的步骤参数", 400, "bad_request")
+        cursor = None
+        for _ in range(10):
+            params = {
+                "threadId": tid,
+                "turnId": turn_id,
+                "limit": 100,
+                "sortDirection": "asc",
+            }
+            if cursor:
+                params["cursor"] = cursor
+            try:
+                result = await self._call("thread/items/list", params, timeout=30)
+            except BridgeError as error:
+                if error.code == "app_server_rejected":
+                    raise BridgeError("读取步骤详情失败", 502, "item_unavailable")
+                raise
+            if not isinstance(result, dict):
+                break
+            entries = result.get("data") or []
+            for entry in entries:
+                raw = entry.get("item") if isinstance(entry, dict) else None
+                if isinstance(raw, dict) and raw.get("id") == item_id:
+                    normalized = normalize_item(raw, self.assets)
+                    if normalized is None:
+                        break
+                    return {"item": normalized}
+            cursor = result.get("nextCursor")
+            if not cursor or not entries:
+                break
+        raise BridgeError("未找到该步骤", 404, "item_not_found")
 
     async def send_message(self, tid: str | None, text: str, images: list | None = None,
                            cwd: str | None = None) -> dict:

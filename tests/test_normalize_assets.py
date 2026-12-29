@@ -214,6 +214,25 @@ class NormalizeTests(unittest.TestCase):
         self.assertIn("已截断", truncated["output"])
         self.assertLess(len(truncated["output"]), 12200)
 
+    def test_lite_mode_defers_command_output_and_reasoning_detail(self):
+        command = {
+            "type": "commandExecution", "id": "c1", "command": "ls", "status": "completed",
+            "aggregatedOutput": "x" * 2000,
+        }
+        lite_command = normalize_item(command, self.assets, lite=True)
+        self.assertEqual(lite_command["output"], "")
+        self.assertTrue(lite_command["output_deferred"])
+        self.assertFalse(lite_command["truncated"])
+        full_command = normalize_item(command, self.assets)
+        self.assertEqual(len(full_command["output"]), 2000)
+        self.assertNotIn("output_deferred", full_command)
+        running = dict(command, status="inProgress")
+        still_full = normalize_item(running, self.assets, lite=True)
+        self.assertEqual(len(still_full["output"]), 2000)
+        reasoning = {"type": "reasoning", "id": "r1", "summary": ["思考"], "content": ["细节"]}
+        self.assertEqual(normalize_item(reasoning, self.assets, lite=True)["text"], "")
+        self.assertEqual(normalize_item(reasoning, self.assets)["text"], "细节")
+
     def test_file_change_accepts_dict_kind(self):
         item = {
             "type": "fileChange", "id": "f1", "status": "completed",

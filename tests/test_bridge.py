@@ -255,6 +255,38 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             await self.bridge.get_turns("no such id!")
         self.assertEqual(ctx.exception.status, 400)
 
+    async def test_lite_turns_and_item_detail_lookup(self):
+        command = {
+            "type": "commandExecution", "id": "cmd_detail", "command": "echo hi",
+            "cwd": str(self.project_a), "status": "completed", "exitCode": 0,
+            "aggregatedOutput": "full command output",
+        }
+        reasoning = {"type": "reasoning", "id": "rs_detail", "summary": ["**Inspecting**"], "content": ["raw detail"]}
+        turn = self.codex.make_turn(items=[reasoning, command], text="完成")
+        self.codex.add_thread("thr_detail_1", str(self.project_a), "步骤详情", turns=[turn])
+
+        lite = await self.bridge.get_turns("thr_detail_1", limit=1, lite=True)
+        items = lite["turns"][0]["items"]
+        lite_command = next(item for item in items if item["id"] == "cmd_detail")
+        self.assertEqual(lite_command["output"], "")
+        self.assertTrue(lite_command["output_deferred"])
+        lite_reasoning = next(item for item in items if item["id"] == "rs_detail")
+        self.assertEqual(lite_reasoning["summary"], ["**Inspecting**"])
+        self.assertEqual(lite_reasoning["text"], "")
+
+        full = await self.bridge.get_turns("thr_detail_1", limit=1)
+        full_command = next(item for item in full["turns"][0]["items"] if item["id"] == "cmd_detail")
+        self.assertEqual(full_command["output"], "full command output")
+
+        detail = await self.bridge.get_item("thr_detail_1", turn["id"], "cmd_detail")
+        self.assertEqual(detail["item"]["output"], "full command output")
+        with self.assertRaises(BridgeError) as ctx:
+            await self.bridge.get_item("thr_detail_1", turn["id"], "missing_item")
+        self.assertEqual(ctx.exception.status, 404)
+        with self.assertRaises(BridgeError) as ctx:
+            await self.bridge.get_item("thr_detail_1", "", "cmd_detail")
+        self.assertEqual(ctx.exception.status, 400)
+
     # -- sending messages -------------------------------------------------
     async def test_send_message_new_thread_with_auto_name_and_image(self):
         asset = self.assets.save_bytes(PNG_BYTES)

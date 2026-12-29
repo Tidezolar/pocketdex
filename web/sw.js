@@ -1,6 +1,6 @@
 /* PocketDex service worker: app-shell cache + Web Push + notification click. */
 
-const VERSION = 'pocketdex-v0.5.1';
+const VERSION = 'pocketdex-v0.5.2';
 const SHELL = [
   '/',
   '/manifest.webmanifest',

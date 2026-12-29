@@ -313,7 +313,11 @@ a { color: var(--blue); }
 }
 .reasoning summary { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 12.5px; cursor: pointer; }
 .reasoning-ic { color: var(--amber); }
-.reasoning-body { white-space: pre-wrap; word-break: break-word; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); line-height: 1.55; max-height: 320px; overflow-y: auto; }
+.reasoning-body { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); line-height: 1.55; max-height: 320px; overflow-y: auto; }
+.reasoning-steps { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+.reasoning-steps li { word-break: break-word; }
+.reasoning-draft { white-space: pre-wrap; word-break: break-word; color: var(--text-3); }
+.reasoning-steps + .reasoning-draft { margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--border); }
 
 /* tool cards */
 .tool-card { border: 1px solid var(--border); border-radius: 12px; background: var(--surface); overflow: hidden; font-size: 13px; }
@@ -338,6 +342,7 @@ a { color: var(--blue); }
 }
 .cmd-out:empty { display: none; }
 .tool-error { color: var(--red); font-size: 12.5px; word-break: break-word; }
+.tool-loading { display: flex; align-items: center; gap: 6px; color: var(--text-3); font-size: 12px; }
 .tool-link { color: var(--blue); font-size: 12px; word-break: break-all; }
 .file-item { display: flex; flex-direction: column; gap: 6px; }
 .file-path { display: flex; align-items: center; gap: 6px; font-size: 12px; min-width: 0; }

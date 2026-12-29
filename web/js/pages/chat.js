@@ -197,17 +197,75 @@ export function ChatPage({ root, params, ctx }) {
     return status || '';
   }
 
-  function reasoningText(block) {
-    if (block.summaryText) return block.summaryText;
+  function cleanReasoningText(text) {
+    return String(text || '')
+      .replace(/\*\*/g, '')
+      .replace(/^[\s>*#`_-]+/, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function reasoningLinesFrom(parts) {
+    const out = [];
+    for (const part of parts || []) {
+      for (const line of String(part || '').split('\n')) {
+        const clean = cleanReasoningText(line);
+        if (clean && !out.includes(clean)) out.push(clean);
+      }
+    }
+    return out;
+  }
+
+  function reasoningSteps(block) {
+    const steps = [];
+    for (const entry of block.entries || []) {
+      for (const line of entry.lines || []) {
+        if (line && !steps.includes(line)) steps.push(line);
+      }
+    }
+    return steps;
+  }
+
+  function reasoningLabel(block) {
+    if (block.streaming) return '思考中…';
+    const count = reasoningSteps(block).length;
+    return count > 1 ? `思考过程 · ${count} 步` : '思考过程';
+  }
+
+  function reasoningBodyHtml(block) {
+    const steps = reasoningSteps(block);
     const parts = [];
-    if (Array.isArray(block.summary) && block.summary.length) parts.push(block.summary.join('\n'));
-    if (block.text) parts.push(block.text);
-    return parts.join('\n\n') || '…';
+    if (steps.length) {
+      parts.push(`<ul class="reasoning-steps">${steps.map((step) => `<li>${esc(step)}</li>`).join('')}</ul>`);
+    }
+    if (block.streaming && block.draft && block.draft.trim()) {
+      const draft = cleanReasoningText(block.draft) || block.draft.trim();
+      parts.push(`<div class="reasoning-draft">${esc(draft)}</div>`);
+    }
+    return parts.join('') || '<div class="reasoning-draft">…</div>';
   }
 
   function assistantMdHtml(block) {
     const text = block.streaming ? (block.streamText ?? block.text ?? '') : (block.text || '');
     return renderMarkdown(text) + (block.streaming ? '<span class="stream-cursor"></span>' : '');
+  }
+
+  function detailsBodyHtml(block) {
+    if (block.type === 'file_change') {
+      const changes = block.changes || [];
+      return changes.map((change) => `
+        <div class="file-item">
+          <div class="file-path"><span class="file-kind kind-${esc(change.kind)}">${esc(change.kind === 'add' ? '新增' : change.kind === 'delete' ? '删除' : '修改')}</span><code>${esc(change.path)}</code></div>
+          ${change.diff ? `<pre class="file-diff">${esc(change.diff)}</pre>` : ''}
+        </div>`).join('');
+    }
+    if (block.type === 'tool') {
+      return `${block.detail ? `<pre class="tool-cmd">${esc(block.detail)}</pre>` : ''}${block.error ? `<div class="tool-error">${esc(block.error)}</div>` : ''}`;
+    }
+    if (block.type === 'web_search') {
+      return `<pre class="tool-cmd">${esc(block.query || '')}</pre>${block.url ? `<a class="tool-link" href="${esc(block.url)}" target="_blank" rel="noopener noreferrer">${esc(block.url)}</a>` : ''}`;
+    }
+    return '';
   }
 
   function blockHtml(block) {
@@ -229,8 +287,8 @@ export function ChatPage({ root, params, ctx }) {
     if (type === 'reasoning') {
       const openAttr = block.open ? ' open' : '';
       return `<details class="reasoning"${openAttr}>
-        <summary><span class="reasoning-ic">✦</span><span class="reasoning-label">${block.streaming ? '思考中…' : '思考过程'}</span></summary>
-        <div class="reasoning-body">${esc(reasoningText(block))}</div>
+        <summary><span class="reasoning-ic">✦</span><span class="reasoning-label">${esc(reasoningLabel(block))}</span></summary>
+        <div class="reasoning-body">${reasoningBodyHtml(block)}</div>
       </details>`;
     }
     if (type === 'command') {
@@ -244,54 +302,41 @@ export function ChatPage({ root, params, ctx }) {
           <span class="tool-state">${esc(statusLabel(status))}</span>
           <span class="tool-chevron">${icon('right', 14)}</span>
         </summary>
-        <div class="tool-body">
-          <pre class="tool-cmd">${esc(block.command || '')}</pre>
-          <pre class="cmd-out">${esc(block.output || '')}</pre>
-        </div>
+        <div class="tool-body"></div>
       </details>`;
     }
     if (type === 'file_change') {
       const changes = block.changes || [];
-      return `<details class="tool-card files status-${esc(block.status || '')}">
+      return `<details class="tool-card files status-${esc(block.status || '')}"${block.open ? ' open' : ''}>
         <summary>
           <span class="tool-icon">${icon('edit', 15)}</span>
           <span class="tool-main"><span class="tool-title">修改文件</span><span class="tool-cmd-preview">${changes.length} 个文件</span></span>
           <span class="tool-state">${esc(statusLabel(block.status))}</span>
           <span class="tool-chevron">${icon('right', 14)}</span>
         </summary>
-        <div class="tool-body">${changes.map((change) => `
-          <div class="file-item">
-            <div class="file-path"><span class="file-kind kind-${esc(change.kind)}">${esc(change.kind === 'add' ? '新增' : change.kind === 'delete' ? '删除' : '修改')}</span><code>${esc(change.path)}</code></div>
-            ${change.diff ? `<pre class="file-diff">${esc(change.diff)}</pre>` : ''}
-          </div>`).join('')}</div>
+        <div class="tool-body"></div>
       </details>`;
     }
     if (type === 'tool') {
-      return `<details class="tool-card tool status-${esc(block.status || '')}">
+      return `<details class="tool-card tool status-${esc(block.status || '')}"${block.open ? ' open' : ''}>
         <summary>
           <span class="tool-icon">${icon('settings', 15)}</span>
           <span class="tool-main"><span class="tool-title">${esc(block.name || '工具调用')}</span></span>
           <span class="tool-state">${esc(statusLabel(block.status))}</span>
           <span class="tool-chevron">${icon('right', 14)}</span>
         </summary>
-        <div class="tool-body">
-          ${block.detail ? `<pre class="tool-cmd">${esc(block.detail)}</pre>` : ''}
-          ${block.error ? `<div class="tool-error">${esc(block.error)}</div>` : ''}
-        </div>
+        <div class="tool-body"></div>
       </details>`;
     }
     if (type === 'web_search') {
-      return `<details class="tool-card web">
+      return `<details class="tool-card web"${block.open ? ' open' : ''}>
         <summary>
           <span class="tool-icon">${icon('search', 15)}</span>
           <span class="tool-main"><span class="tool-title">搜索网页</span><span class="tool-cmd-preview">${esc(block.query || '')}</span></span>
           <span class="tool-state">完成</span>
           <span class="tool-chevron">${icon('right', 14)}</span>
         </summary>
-        <div class="tool-body">
-          <pre class="tool-cmd">${esc(block.query || '')}</pre>
-          ${block.url ? `<a class="tool-link" href="${esc(block.url)}" target="_blank" rel="noopener noreferrer">${esc(block.url)}</a>` : ''}
-        </div>
+        <div class="tool-body"></div>
       </details>`;
     }
     if (type === 'image') {
@@ -311,11 +356,83 @@ export function ChatPage({ root, params, ctx }) {
     return '';
   }
 
+  function populateDetails(block, details) {
+    const body = details.querySelector('.tool-body');
+    if (!body || body.dataset.filled === '1') return;
+    body.dataset.filled = '1';
+    if (block.type === 'command') {
+      const cmd = `<pre class="tool-cmd">${esc(block.command || '')}</pre>`;
+      if (block.output_deferred && !block.outputLoaded) {
+        if (block.outputError) {
+          body.innerHTML = `${cmd}<div class="tool-error">输出加载失败：${esc(block.outputError)} <button class="mini-btn" type="button" data-retry-output>重试</button></div>`;
+          const retry = body.querySelector('[data-retry-output]');
+          if (retry) {
+            retry.addEventListener('click', () => {
+              block.outputError = null;
+              body.dataset.filled = '';
+              body.innerHTML = '';
+              populateDetails(block, details);
+            });
+          }
+        } else {
+          body.innerHTML = `${cmd}<div class="tool-loading"><span class="spinner"></span>正在加载输出…</div>`;
+          ensureOutputDetail(block);
+        }
+      } else {
+        body.innerHTML = `${cmd}<pre class="cmd-out">${esc(block.output || '')}</pre>`;
+      }
+      return;
+    }
+    body.innerHTML = detailsBodyHtml(block);
+  }
+
+  function ensureOutputDetail(block) {
+    if (block.outputLoading || block.outputLoaded || !block.output_deferred) return;
+    const refresh = () => {
+      const el = blockEls.get(block.id);
+      const details = el && el.querySelector('details');
+      const body = el && el.querySelector('.tool-body');
+      if (body) {
+        body.dataset.filled = '';
+        body.innerHTML = '';
+      }
+      if (details && details.open) populateDetails(block, details);
+    };
+    if (!threadId || !block.turn_id || !block.id) {
+      block.outputError = '缺少步骤信息，无法加载输出';
+      refresh();
+      return;
+    }
+    block.outputLoading = true;
+    api.item(threadId, block.turn_id, block.id).then((res) => {
+      if (destroyed) return;
+      const item = (res && res.item) || res || {};
+      block.outputLoading = false;
+      block.outputLoaded = true;
+      block.output_deferred = false;
+      block.outputError = null;
+      block.output = typeof item.output === 'string' ? item.output : '';
+      block.truncated = !!item.truncated;
+      refresh();
+    }).catch((error) => {
+      if (destroyed) return;
+      block.outputLoading = false;
+      block.outputError = (error && error.message) || '加载失败';
+      refresh();
+    });
+  }
+
   function bindBlock(block, el) {
     el.querySelectorAll('details').forEach((details) => {
+      if (block.type === 'reasoning') {
+        if (block.open === undefined) block.open = false;
+      } else {
+        if (block.open === undefined) block.open = details.open;
+        if (details.open) populateDetails(block, details);
+      }
       details.addEventListener('toggle', () => {
-        if (block.type === 'reasoning') block.open = details.open;
-        else block.open = details.open;
+        block.open = details.open;
+        if (details.open && block.type !== 'reasoning') populateDetails(block, details);
       });
     });
     el.querySelectorAll('img').forEach((img) => {
@@ -373,19 +490,107 @@ export function ChatPage({ root, params, ctx }) {
     if (stick) scrollToBottom(); else maybeAutoScroll();
   }
 
-  function applyCompleteItem(item) {
+  function getOrCreateReasoningBlock(turnId) {
+    const key = turnId || 'current';
+    const id = `reasoning:${key}`;
+    let block = blockMap.get(id);
+    if (!block) {
+      block = {
+        id, type: 'reasoning', turnId: turnId || null,
+        entries: [], draft: '', activeItemId: null, open: false, streaming: true,
+      };
+      blockMap.set(id, block);
+      blocks.push(block);
+      mountBlock(block);
+      updateEmptyState();
+    }
+    return block;
+  }
+
+  function upsertReasoningEntry(block, itemId, summary) {
+    const lines = reasoningLinesFrom(summary || []);
+    if (!lines.length) return false;
+    const key = itemId || `draft:${lines[0]}`;
+    const entry = { key, lines };
+    const index = (block.entries || []).findIndex((item) => item.key === key);
+    if (!block.entries) block.entries = [];
+    if (index >= 0) block.entries[index] = entry;
+    else block.entries.push(entry);
+    if (block.activeItemId === itemId) {
+      block.activeItemId = null;
+      block.draft = '';
+    }
+    return true;
+  }
+
+  function refreshReasoningBlock(block) {
+    const el = blockEls.get(block.id);
+    if (!el) return;
+    const label = el.querySelector('.reasoning-label');
+    if (label) label.textContent = reasoningLabel(block);
+    const body = el.querySelector('.reasoning-body');
+    if (body) body.innerHTML = reasoningBodyHtml(block);
+  }
+
+  function mergeReasoningItem(turnId, item, streaming) {
+    if (!item || item.type !== 'reasoning') return;
+    const block = getOrCreateReasoningBlock(turnId || item.turn_id);
+    block.streaming = !!streaming;
+    upsertReasoningEntry(block, item.id, item.summary || []);
+    refreshReasoningBlock(block);
+  }
+
+  function syncTurnReasoning(turn) {
+    if (!turn || !turn.id) return;
+    const entries = [];
+    for (const item of turn.items || []) {
+      if (!item || item.type !== 'reasoning') continue;
+      const lines = reasoningLinesFrom(item.summary || []);
+      if (lines.length) entries.push({ key: item.id, lines });
+    }
+    if (!entries.length) return;
+    const id = `reasoning:${turn.id}`;
+    let block = blockMap.get(id);
+    if (!block) {
+      block = { id, type: 'reasoning', turnId: turn.id, entries, draft: '', activeItemId: null, open: false, streaming: false };
+      blockMap.set(id, block);
+      blocks.push(block);
+      mountBlock(block);
+      updateEmptyState();
+    } else {
+      block.entries = entries;
+      block.draft = '';
+      block.activeItemId = null;
+      block.streaming = false;
+      refreshReasoningBlock(block);
+    }
+  }
+
+  function applyCompleteItem(item, turnId) {
+    if (item.type === 'reasoning') {
+      mergeReasoningItem(turnId || item.turn_id, item, running);
+      return;
+    }
     const stick = isNearBottom();
     const old = blockMap.get(item.id);
+    const incoming = turnId ? { ...item, turn_id: turnId } : { ...item };
     if (old) {
       const openState = old.open;
-      Object.assign(old, item);
+      Object.assign(old, incoming);
       old.streaming = false;
       delete old.streamText;
       delete old.summaryText;
-      if (openState !== undefined && old.type !== 'reasoning') old.open = openState;
+      if (item.type === 'command') {
+        old.output_deferred = false;
+        old.outputLoading = false;
+        old.outputLoaded = true;
+        old.outputError = null;
+      }
+      if (openState !== undefined) old.open = openState;
       fillBlock(old, blockEls.get(old.id));
     } else {
-      const block = { ...item };
+      const block = { ...incoming };
+      if (item.type === 'command') block.outputLoaded = true;
       blockMap.set(block.id, block);
       blocks.push(block);
       mountBlock(block);
@@ -394,21 +599,26 @@ export function ChatPage({ root, params, ctx }) {
     if (stick) scrollToBottom(); else maybeAutoScroll();
   }
 
-  function applyStartItem(item) {
+  function applyStartItem(item, turnId) {
+    if (item.type === 'reasoning') {
+      mergeReasoningItem(turnId || item.turn_id, item, true);
+      return;
+    }
     const stick = isNearBottom();
+    const extra = turnId ? { turn_id: turnId } : {};
     let block = blockMap.get(item.id);
     if (block) {
       const openState = block.open;
       const previousOutput = block.output;
-      Object.assign(block, item);
+      Object.assign(block, item, extra);
       if (item.type === 'assistant') { block.streaming = true; block.streamText = item.text || ''; }
-      if (item.type === 'command') { block.streaming = true; block.output = previousOutput || item.output || ''; }
+      if (item.type === 'command') { block.streaming = true; block.output = previousOutput || item.output || ''; block.output_deferred = false; }
       if (openState !== undefined) block.open = openState;
       fillBlock(block, blockEls.get(block.id));
     } else {
-      block = { ...item };
+      block = { ...item, ...extra };
       if (item.type === 'assistant') { block.streaming = true; block.streamText = item.text || ''; }
-      if (item.type === 'command') { block.streaming = true; block.output = item.output || ''; }
+      if (item.type === 'command') { block.streaming = true; block.output = item.output || ''; block.output_deferred = false; }
       blockMap.set(block.id, block);
       blocks.push(block);
       mountBlock(block);
@@ -443,10 +653,7 @@ export function ChatPage({ root, params, ctx }) {
         enhanceMarkdown(md);
       }
     } else if (block.type === 'reasoning') {
-      const body = el.querySelector('.reasoning-body');
-      if (body) body.textContent = reasoningText(block);
-      const label = el.querySelector('.reasoning-label');
-      if (label) label.textContent = block.streaming ? '思考中…' : '思考过程';
+      refreshReasoningBlock(block);
     } else if (block.type === 'command') {
       const out = el.querySelector('.cmd-out');
       if (out) out.textContent = block.output || '';
@@ -482,7 +689,23 @@ export function ChatPage({ root, params, ctx }) {
   function blocksFromTurns(turns) {
     const out = [];
     for (const turn of turns || []) {
-      for (const item of turn.items || []) out.push({ ...item });
+      let reasoningBlock = null;
+      for (const item of turn.items || []) {
+        if (item.type === 'reasoning') {
+          const lines = reasoningLinesFrom(item.summary || []);
+          if (!lines.length) continue;
+          if (!reasoningBlock) {
+            reasoningBlock = {
+              id: `reasoning:${turn.id}`, type: 'reasoning', turnId: turn.id,
+              entries: [], draft: '', activeItemId: null, open: false, streaming: false,
+            };
+            out.push(reasoningBlock);
+          }
+          reasoningBlock.entries.push({ key: item.id, lines });
+          continue;
+        }
+        out.push({ ...item, turn_id: turn.id });
+      }
       if (turn.status === 'failed') out.push({ id: `turnerr:${turn.id}`, type: 'turn_error', message: turn.error || '任务失败' });
       else if (turn.status === 'interrupted') out.push({ id: `turnnote:${turn.id}`, type: 'turn_note', text: '已中断' });
     }
@@ -514,7 +737,27 @@ export function ChatPage({ root, params, ctx }) {
     blocks = [];
     blockMap.clear();
     blockEls.clear();
+    dirtyStreams.clear();
+    if (streamTimer) {
+      clearTimeout(streamTimer);
+      timers.delete(streamTimer);
+      streamTimer = null;
+    }
     listEl.innerHTML = '';
+  }
+
+  function renderTurns(turns) {
+    resetBlocks();
+    const fragment = document.createDocumentFragment();
+    for (const block of blocksFromTurns(turns)) {
+      if (!block.id || blockMap.has(block.id)) continue;
+      blockMap.set(block.id, block);
+      blocks.push(block);
+      const el = createBlockEl(block);
+      blockEls.set(block.id, el);
+      fragment.appendChild(el);
+    }
+    listEl.appendChild(fragment);
   }
 
   // -- data loading ----------------------------------------------------
@@ -532,7 +775,7 @@ export function ChatPage({ root, params, ctx }) {
     try {
       const [threadRes, turnsRes, approvalsRes] = await Promise.all([
         api.thread(threadId),
-        api.turns(threadId, { limit: PAGE_LIMIT }),
+        api.turns(threadId, { limit: PAGE_LIMIT, lite: true }),
         api.approvals(threadId).catch(() => ({ approvals: [] })),
       ]);
       if (destroyed) return;
@@ -545,14 +788,7 @@ export function ChatPage({ root, params, ctx }) {
       const turns = turnsRes.turns || [];
       const lastTurn = turns[turns.length - 1];
       lastTurnStatus = lastTurn ? lastTurn.status : null;
-      resetBlocks();
-      for (const block of blocksFromTurns(turns)) {
-        if (!block.id || blockMap.has(block.id)) continue;
-        blockMap.set(block.id, block);
-        blocks.push(block);
-        const el = mountBlock(block);
-        el.dataset.id = block.id;
-      }
+      renderTurns(turns);
       renderLoadTop();
       updateEmptyState();
       updateHeader();
@@ -575,7 +811,7 @@ export function ChatPage({ root, params, ctx }) {
     const beforeHeight = messagesEl.scrollHeight;
     const beforeTop = messagesEl.scrollTop;
     try {
-      const res = await api.turns(threadId, { cursor: nextCursor, limit: PAGE_LIMIT });
+      const res = await api.turns(threadId, { cursor: nextCursor, limit: PAGE_LIMIT, lite: true });
       if (destroyed) return;
       prependBlocks(blocksFromTurns(res.turns || []));
       nextCursor = res.next_cursor || null;
@@ -619,7 +855,7 @@ export function ChatPage({ root, params, ctx }) {
     try {
       const [threadRes, turnsRes] = await Promise.all([
         api.thread(threadId),
-        api.turns(threadId, { limit: PAGE_LIMIT }),
+        api.turns(threadId, { limit: PAGE_LIMIT, lite: true }),
       ]);
       if (destroyed) return;
       thread = threadRes.thread;
@@ -631,13 +867,7 @@ export function ChatPage({ root, params, ctx }) {
       const turns = turnsRes.turns || [];
       const lastTurn = turns[turns.length - 1];
       lastTurnStatus = lastTurn ? lastTurn.status : lastTurnStatus;
-      resetBlocks();
-      for (const block of blocksFromTurns(turns)) {
-        if (!block.id || blockMap.has(block.id)) continue;
-        blockMap.set(block.id, block);
-        blocks.push(block);
-        mountBlock(block);
-      }
+      renderTurns(turns);
       renderLoadTop();
       updateEmptyState();
       updateHeader();
@@ -659,13 +889,24 @@ export function ChatPage({ root, params, ctx }) {
       block.streamText = (block.streamText ?? block.text ?? '') + (event.delta || '');
       scheduleStreamUpdate(block);
     } else if (event.kind === 'reasoning') {
-      if (!block) {
-        block = { id, type: 'reasoning', summary: [], text: '', streaming: true, summaryText: '' };
-        blockMap.set(id, block); blocks.push(block); mountBlock(block);
+      const turnKey = event.turn_id || id;
+      const groupId = `reasoning:${turnKey}`;
+      let group = blockMap.get(groupId);
+      if (!group) {
+        group = {
+          id: groupId, type: 'reasoning', turnId: event.turn_id || null,
+          entries: [], draft: '', activeItemId: null, open: false, streaming: true,
+        };
+        blockMap.set(groupId, group);
+        blocks.push(group);
+        mountBlock(group);
+        updateEmptyState();
       }
-      block.streaming = true;
-      block.summaryText = (block.summaryText || '') + (event.delta || '');
-      scheduleStreamUpdate(block);
+      if (group.activeItemId && group.activeItemId !== id) group.draft = '';
+      group.activeItemId = id;
+      group.streaming = true;
+      group.draft = (group.draft || '') + (event.delta || '');
+      scheduleStreamUpdate(group);
     } else if (event.kind === 'command_output') {
       if (!block) return;
       block.output = (block.output || '') + (event.delta || '');
@@ -686,11 +927,13 @@ export function ChatPage({ root, params, ctx }) {
         delete block.streamText;
         const el = blockEls.get(block.id);
         if (el) fillBlock(block, el);
-      } else if (block.type === 'reasoning' && block.summaryText) {
-        block.summary = [block.summaryText];
-        delete block.summaryText;
-        const el = blockEls.get(block.id);
-        if (el) fillBlock(block, el);
+      } else if (block.type === 'reasoning') {
+        if (!(block.entries || []).length && block.draft) {
+          upsertReasoningEntry(block, block.activeItemId || `draft:${Date.now()}`, [block.draft]);
+        }
+        block.draft = '';
+        block.activeItemId = null;
+        refreshReasoningBlock(block);
       } else if (block.type === 'command') {
         const el = blockEls.get(block.id);
         if (el) fillBlock(block, el);
@@ -727,14 +970,14 @@ export function ChatPage({ root, params, ctx }) {
         activeTurnId = (event.turn && event.turn.id) || activeTurnId;
         lastTurnStatus = null;
         removeOptimisticUser();
-        for (const item of (event.turn && event.turn.items) || []) applyStartItem(item);
+        for (const item of (event.turn && event.turn.items) || []) applyStartItem(item, event.turn && event.turn.id);
         updateHeader();
         if (isNearBottom()) scrollToBottom();
         break;
       case 'item.started':
         if (tid !== threadId || !event.item) break;
         if (event.item.type === 'user') removeOptimisticUser();
-        applyStartItem(event.item);
+        applyStartItem(event.item, event.turn_id);
         break;
       case 'item.delta':
         if (tid !== threadId) break;
@@ -743,16 +986,18 @@ export function ChatPage({ root, params, ctx }) {
       case 'item.completed':
         if (tid !== threadId || !event.item) break;
         if (event.item.type === 'user') removeOptimisticUser();
-        applyCompleteItem(event.item);
+        applyCompleteItem(event.item, event.turn_id);
         break;
       case 'turn.completed': {
         if (tid !== threadId) break;
         running = false;
         activeTurnId = null;
         const turn = event.turn || {};
+        syncTurnReasoning(turn);
         for (const item of turn.items || []) {
+          if (!item || item.type === 'reasoning') continue;
           if (item.type === 'user') removeOptimisticUser();
-          applyCompleteItem(item);
+          applyCompleteItem(item, turn.id);
         }
         finalizeStreamingBlocks();
         lastTurnStatus = turn.status || null;

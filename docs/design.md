@@ -1,6 +1,6 @@
 # PocketDex 设计说明
 
-本文记录 PocketDex v0.5.1 的结构、数据模型、接口与安全边界，供二次开发和排查问题参考。面向使用者的安装与部署步骤见 [README](../README.md)。
+本文记录 PocketDex v0.5.2 的结构、数据模型、接口与安全边界，供二次开发和排查问题参考。面向使用者的安装与部署步骤见 [README](../README.md)。
 
 ## 1. 目标与边界
 
@@ -94,7 +94,8 @@ assets/        上传图片与缓存的本地图片
 | `GET /api/fs/dirs?path=` | 服务器目录浏览（受限于用户家目录与已配置目录）。 |
 | `GET /api/threads?cwd=&cursor=&limit=` | 线程列表（按项目目录过滤、分页）。 |
 | `GET /api/threads/{tid}` | 线程详情与状态。 |
-| `GET /api/threads/{tid}/turns?cursor=&limit=` | 历史轮次分页，返回 `items` 与 `next_cursor`（游标原样透传给 app-server）。 |
+| `GET /api/threads/{tid}/turns?cursor=&limit=&lite=` | 历史轮次分页，返回 `items` 与 `next_cursor`（游标原样透传给 app-server）。`lite=1` 时命令输出先置空并带 `output_deferred`，推理条目省略原始正文，用于加快首屏加载；不传 `lite` 保持旧客户端兼容。 |
+| `GET /api/threads/{tid}/items/{item_id}?turn_id=` | 按轮次与步骤编号获取单个步骤的完整详情（展开命令卡时按需拉取完整输出）；不存在的步骤返回 404。 |
 | `POST /api/threads/{tid}/messages` | 发送消息：空闲时启动新轮次，运行中则作为补充要求（steer）；支持文本与已上传图片。 |
 | `POST /api/threads/{tid}/interrupt` | 中断当前轮次。 |
 | `POST /api/threads/{tid}/rename` | 重命名线程。 |
@@ -115,7 +116,7 @@ assets/        上传图片与缓存的本地图片
 连接 `GET /api/ws`，令牌可通过 `Authorization: Bearer`、`Sec-WebSocket-Protocol: pocketdex.v1, token.<token>` 或 `?token=` 传递。连接后服务端先发 `hello`：
 
 ```json
-{"type":"hello","app":"pocketdex","version":"0.5.1","protocol":1,"app_server_connected":true,"server_time":1730000000.0}
+{"type":"hello","app":"pocketdex","version":"0.5.2","protocol":1,"app_server_connected":true,"server_time":1730000000.0}
 ```
 
 客户端可发送 `{"type":"ping"}`，服务端回 `{"type":"pong","ts":…}`。其余为服务端推送事件，前端按 `type` 分发：
@@ -134,7 +135,7 @@ assets/        上传图片与缓存的本地图片
 
 ## 6. 对话与通知流程
 
-1. **打开对话**：`GET /api/threads/{tid}` 取线程详情，`GET /api/threads/{tid}/turns?limit=8` 取最近轮次；向上滚动时带 `next_cursor` 继续取更早轮次。归一化后的块渲染为 Markdown / 代码块 / 表格 / 图片 / 命令卡 / 搜索卡 / 推理块。
+1. **打开对话**：`GET /api/threads/{tid}` 取线程详情，`GET /api/threads/{tid}/turns?limit=8&lite=1` 取最近轮次；历史接口响应在客户端支持时由中间件做 gzip 压缩，命令输出通过 `GET /api/threads/{tid}/items/{item_id}?turn_id=` 在展开卡片时按需拉取。向上滚动时带 `next_cursor` 继续取更早轮次。归一化后的块渲染为 Markdown / 代码块 / 表格 / 图片 / 命令卡 / 搜索卡 / 推理块；同一轮内分散的 reasoning 条目合并为一张折叠卡（默认只显示「思考过程 · N 步」，展开显示去重后的步骤列表），折叠的工具卡不提前生成正文 DOM，首屏块列表一次性挂载。
 2. **发送**：空闲时 `POST messages` 启动新轮次，前端从 `item.delta` 流式追加；运行中发送同一接口会转成 `turn/steer`，提示“补充要求，引导当前任务”。若轮次在该过程中结束，返回 `409 steer_failed`，前端提示重试。
 3. **中断**：`POST interrupt` 后由事件流送达 `turn.completed`（状态 `interrupted`），界面标注“已中断”。
 4. **后台完成监控**：服务启动时把已有终态轮次记为基线（不重复通知）；之后每 `poll_interval` 秒只检查 `updatedAt` 变化且存在运行中轮次的线程，轮次转为终态时发通知，用 `threadId:turnId` 去重并持久化。通知内容包含线程标题、状态与 `notify_excerpt` 长度的摘要；`public_url` 存在时附绝对跳转链接。

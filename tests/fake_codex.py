@@ -132,6 +132,33 @@ class FakeCodex:
                 data.append(item)
             return {"data": data, "nextCursor": next_cursor, "backwardsCursor": None}
 
+        if method == "thread/items/list":
+            thread = self.threads.get(params.get("threadId"))
+            if thread is None:
+                raise FakeRpcError(-32600, "thread not found")
+            turn_id = params.get("turnId")
+            turn = None
+            if turn_id:
+                turn = next((item for item in thread["turns"] if item["id"] == turn_id), None)
+                if turn is None:
+                    raise FakeRpcError(-32600, "turn not found")
+                raw_items = list(turn["items"])
+            else:
+                raw_items = [item for entry in thread["turns"] for item in entry["items"]]
+            entries = [{
+                "turnId": turn_id or "",
+                "item": copy.deepcopy(item),
+                "startedAtMs": item.get("startedAtMs"),
+                "completedAtMs": item.get("completedAtMs"),
+            } for item in raw_items]
+            if params.get("sortDirection") == "desc":
+                entries.reverse()
+            limit = int(params.get("limit") or 100)
+            start = int(params.get("cursor") or 0)
+            page = entries[start:start + limit]
+            next_cursor = str(start + limit) if start + limit < len(entries) else None
+            return {"data": page, "nextCursor": next_cursor, "backwardsCursor": None}
+
         if method == "thread/start":
             cwd = params.get("cwd")
             tid = f"thr_new_{next(self._seq)}"

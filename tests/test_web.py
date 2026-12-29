@@ -419,6 +419,47 @@ class WebApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status, 400)
             self.assertEqual((await response.json())["error"]["code"], "empty_name")
 
+    async def test_turns_lite_item_detail_and_gzip(self):
+        token, _ = await self.pair()
+        headers = self.bearer(token)
+        command = {
+            "type": "commandExecution", "id": "cmd_big", "command": "pytest -q",
+            "cwd": str(self.project), "status": "completed", "exitCode": 0,
+            "aggregatedOutput": "output-line-" * 400,
+        }
+        turn = self.codex.make_turn(items=[command], text="完成")
+        self.codex.add_thread("thr_web_big", str(self.project), "输出较大", turns=[turn])
+
+        async with self.session.get(f"{self.base}/api/threads/thr_web_big/turns",
+                                    params={"limit": 1}, headers={**headers, "Accept-Encoding": "gzip"}) as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.headers.get("Content-Encoding"), "gzip")
+            full = await response.json()
+        full_command = next(item for item in full["turns"][0]["items"] if item["id"] == "cmd_big")
+        self.assertEqual(len(full_command["output"]), len("output-line-" * 400))
+
+        async with self.session.get(f"{self.base}/api/threads/thr_web_big/turns",
+                                    params={"limit": 1, "lite": "1"}, headers=headers) as response:
+            lite = await response.json()
+        lite_command = next(item for item in lite["turns"][0]["items"] if item["id"] == "cmd_big")
+        self.assertEqual(lite_command["output"], "")
+        self.assertTrue(lite_command["output_deferred"])
+
+        async with self.session.get(f"{self.base}/api/threads/thr_web_big/items/cmd_big",
+                                    params={"turn_id": turn["id"]}, headers=headers) as response:
+            self.assertEqual(response.status, 200)
+            detail = await response.json()
+        self.assertEqual(detail["item"]["id"], "cmd_big")
+        self.assertEqual(len(detail["item"]["output"]), len("output-line-" * 400))
+
+        async with self.session.get(f"{self.base}/api/threads/thr_web_big/items/missing",
+                                    params={"turn_id": turn["id"]}, headers=headers) as response:
+            self.assertEqual(response.status, 404)
+            self.assertEqual((await response.json())["error"]["code"], "item_not_found")
+        async with self.session.get(f"{self.base}/api/threads/thr_web_big/items/cmd_big",
+                                    headers=headers) as response:
+            self.assertEqual(response.status, 400)
+
     async def test_approvals_over_http(self):
         token, _ = await self.pair()
         headers = self.bearer(token)

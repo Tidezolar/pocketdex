@@ -78,7 +78,7 @@ def normalize_image_url(value, assets):
     return None
 
 
-def normalize_item(item: dict, assets=None) -> dict | None:
+def normalize_item(item: dict, assets=None, *, lite: bool = False) -> dict | None:
     if not isinstance(item, dict):
         return None
     kind = item.get("type")
@@ -124,15 +124,15 @@ def normalize_item(item: dict, assets=None) -> dict | None:
         content = [str(part) for part in (item.get("content") or []) if isinstance(part, str) and part.strip()]
         if not summary and not content:
             return None
-        return {"type": "reasoning", "id": item_id, "summary": summary, "text": "\n\n".join(content), "at_ms": at_ms}
+        text = "" if lite else "\n\n".join(content)
+        return {"type": "reasoning", "id": item_id, "summary": summary, "text": text, "at_ms": at_ms}
 
     if kind == "commandExecution":
-        output = item.get("aggregatedOutput")
-        output = output if isinstance(output, str) else ""
-        truncated = len(output) > MAX_COMMAND_OUTPUT
-        if truncated:
-            output = _clip(output, MAX_COMMAND_OUTPUT)
-        return {
+        raw_output = item.get("aggregatedOutput")
+        raw_output = raw_output if isinstance(raw_output, str) else ""
+        truncated = len(raw_output) > MAX_COMMAND_OUTPUT
+        output = _clip(raw_output, MAX_COMMAND_OUTPUT) if truncated else raw_output
+        free_form = {
             "type": "command",
             "id": item_id,
             "command": item.get("command") if isinstance(item.get("command"), str) else "",
@@ -144,6 +144,10 @@ def normalize_item(item: dict, assets=None) -> dict | None:
             "truncated": truncated,
             "at_ms": at_ms,
         }
+        if lite and raw_output and free_form["status"] != "inProgress":
+            free_form["output"] = ""
+            free_form["output_deferred"] = True
+        return free_form
 
     if kind == "fileChange":
         changes = []
@@ -256,12 +260,12 @@ def normalize_item(item: dict, assets=None) -> dict | None:
     return None
 
 
-def normalize_turn(turn: dict, assets=None) -> dict:
+def normalize_turn(turn: dict, assets=None, *, lite: bool = False) -> dict:
     if not isinstance(turn, dict):
         turn = {}
     items = []
     for raw in turn.get("items") or []:
-        normalized = normalize_item(raw, assets)
+        normalized = normalize_item(raw, assets, lite=lite)
         if normalized is not None:
             items.append(normalized)
     error = turn.get("error")

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import json
 import logging
 import time
@@ -105,6 +106,18 @@ def create_app(
             if not origin_allowed(request):
                 return _json_error("来源校验失败", 403, "bad_origin")
         response = await handler(request)
+        if (isinstance(response, web.Response) and request.path.startswith("/api/")
+                and response.body is not None and response.content_type == "application/json"
+                and "gzip" in request.headers.get("Accept-Encoding", "").lower()
+                and "Content-Encoding" not in response.headers):
+            body = response.body
+            if len(body) > 1024:
+                compressed = gzip.compress(body, compresslevel=5)
+                if len(compressed) < len(body):
+                    response.body = compressed
+                    response.headers["Content-Encoding"] = "gzip"
+                    response.headers["Vary"] = "Accept-Encoding"
+                    response.headers.pop("Content-Length", None)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         response.headers.setdefault("X-Frame-Options", "DENY")
@@ -253,7 +266,14 @@ def create_app(
         except ValueError:
             raise BridgeError("limit 参数无效", 400, "bad_request")
         cursor = request.query.get("cursor") or None
-        return web.json_response(await bridge.get_turns(tid, limit=limit, cursor=cursor))
+        lite = (request.query.get("lite") or "").lower() in ("1", "true", "yes")
+        return web.json_response(await bridge.get_turns(tid, limit=limit, cursor=cursor, lite=lite))
+
+    async def api_thread_item(request: web.Request):
+        tid = request.match_info["tid"]
+        turn_id = request.query.get("turn_id") or ""
+        item_id = request.match_info["item_id"]
+        return web.json_response(await bridge.get_item(tid, turn_id, item_id))
 
     async def api_thread_messages(request: web.Request):
         tid = request.match_info["tid"]
@@ -536,6 +556,7 @@ def create_app(
     app.router.add_get("/api/threads", api_threads)
     app.router.add_get("/api/threads/{tid}", api_thread)
     app.router.add_get("/api/threads/{tid}/turns", api_thread_turns)
+    app.router.add_get("/api/threads/{tid}/items/{item_id}", api_thread_item)
     app.router.add_post("/api/threads/{tid}/messages", api_thread_messages)
     app.router.add_post("/api/threads/{tid}/interrupt", api_thread_interrupt)
     app.router.add_post("/api/threads/{tid}/rename", api_thread_rename)
