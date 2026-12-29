@@ -75,6 +75,7 @@ def print_pair_targets(base: str, code: str) -> None:
 
 
 SSH_KEY_COMMENT = "pocketdex-android"
+SSH_JUMP_KEY_COMMENT = "pocketdex-android-jump"
 
 
 def format_ttl(ttl: float) -> str:
@@ -134,26 +135,57 @@ def load_or_create_ssh_key(state_dir: Path) -> tuple[bytes, str]:
     return pem, f"{public} {SSH_KEY_COMMENT}"
 
 
-def ssh_authorized_key_line(public_line: str, server_port: int) -> str:
+def ssh_authorized_key_line(public_line: str, server_port: int, extra_forward: tuple[str, int] | None = None,
+                            jump_only: bool = False) -> str:
+    """Builds the restricted authorized_keys line for the lane key.
+
+    Target-side lines allow forwarding to the PocketDex port (and, when the server also acts as
+    a jump host, to the final target's sshd). jump_only lines are for a separate jump host and
+    only allow forwarding to the final target's sshd.
+    """
     key_part = " ".join(public_line.split()[:2])
-    options = f'restrict,port-forwarding,permitopen="127.0.0.1:{int(server_port)}",command="/bin/false"'
-    return f"{options} {key_part} {SSH_KEY_COMMENT}"
+    if jump_only and extra_forward:
+        targets = [f"{extra_forward[0]}:{int(extra_forward[1])}"]
+        comment = SSH_JUMP_KEY_COMMENT
+    else:
+        targets = [f"127.0.0.1:{int(server_port)}"]
+        if extra_forward:
+            targets.append(f"{extra_forward[0]}:{int(extra_forward[1])}")
+        comment = SSH_KEY_COMMENT
+    permit = ",".join(f'permitopen="{target}"' for target in targets)
+    options = f'restrict,port-forwarding,{permit},command="/bin/false"'
+    return f"{options} {key_part} {comment}"
 
 
-def ensure_authorized_key(public_line: str, server_port: int, authorized_keys: Path | None = None) -> bool:
-    """Appends the restricted tunnel key to authorized_keys if missing. True when added."""
+def ensure_authorized_key(public_line: str, server_port: int, authorized_keys: Path | None = None,
+                          extra_forward: tuple[str, int] | None = None) -> bool:
+    """Adds or updates the managed restricted key line in authorized_keys. True when changed."""
     path = Path(authorized_keys) if authorized_keys else Path.home() / ".ssh" / "authorized_keys"
     blob = public_line.split()[1]
-    text = path.read_text(encoding="utf-8") if path.exists() else ""
-    if blob in text:
+    desired = ssh_authorized_key_line(public_line, server_port, extra_forward=extra_forward)
+    old_text = path.read_text(encoding="utf-8") if path.exists() else ""
+    new_lines: list[str] = []
+    placed = False
+    for line in old_text.splitlines():
+        parts = line.split()
+        is_managed = blob in line and parts and parts[-1] == SSH_KEY_COMMENT
+        if is_managed:
+            if not placed:
+                new_lines.append(desired)
+                placed = True
+            continue
+        new_lines.append(line)
+    if not placed:
+        new_lines.append(desired)
+    new_text = "\n".join(new_lines) + "\n"
+    if new_text == old_text:
         return False
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     try:
         os.chmod(path.parent, 0o700)
     except OSError:
         pass
-    separator = "" if (not text or text.endswith("\n")) else "\n"
-    path.write_text(text + separator + ssh_authorized_key_line(public_line, server_port) + "\n", encoding="utf-8")
+    path.write_text(new_text, encoding="utf-8")
     try:
         os.chmod(path, 0o600)
     except OSError:
@@ -161,14 +193,21 @@ def ensure_authorized_key(public_line: str, server_port: int, authorized_keys: P
     return True
 
 
-def ssh_pair_link(host: str, port: int, user: str, local_port: int, code: str, pem: bytes) -> str:
+def ssh_pair_link(host: str, port: int, user: str, local_port: int, code: str, pem: bytes,
+                  target_host: str | None = None, target_port: int | None = None,
+                  target_user: str | None = None) -> str:
     key_b64 = base64.urlsafe_b64encode(pem).decode("ascii").rstrip("=")
     base = f"http://127.0.0.1:{int(local_port)}"
-    return (
+    link = (
         f"pocketdex://pair?url={quote(base, safe='')}&code={quote(code, safe='')}"
         f"&ssh_host={quote(host, safe='')}&ssh_port={int(port)}"
         f"&ssh_user={quote(user, safe='')}&ssh_key={key_b64}"
     )
+    if target_host and target_port:
+        link += f"&ssh_target_host={quote(target_host, safe='')}&ssh_target_port={int(target_port)}"
+        if target_user:
+            link += f"&ssh_target_user={quote(target_user, safe='')}"
+    return link
 
 
 def build_runtime(config: Config):
@@ -266,24 +305,49 @@ def cmd_ssh_pair(args) -> int:
     local_port = int(args.local_port)
     if not (1024 <= local_port <= 65535):
         raise ValueError("手机本地端口应在 1024-65535 之间")
+    target = None
+    if args.target:
+        target_host, target_port = parse_gateway(args.target)
+        target_user = (args.target_user or ssh_user).strip()
+        if not target_user:
+            raise ValueError("目标服务器 SSH 用户名不能为空")
+        target = (target_host, target_port, target_user)
     pem, public_line = load_or_create_ssh_key(config.state)
     authorized_keys = Path(args.authorized_keys).expanduser() if args.authorized_keys else None
-    added = ensure_authorized_key(public_line, config.port, authorized_keys)
+    extra_forward = (target[0], target[1]) if target else None
+    changed = ensure_authorized_key(public_line, config.port, authorized_keys, extra_forward=extra_forward)
     store = Store(config.state)
     result = create_pair_code(store, ttl=args.ttl, note=args.note or "ssh")
     code = result["code"]
-    link = ssh_pair_link(host, port, ssh_user, local_port, code, pem)
+    if target:
+        link = ssh_pair_link(host, port, ssh_user, local_port, code, pem,
+                             target_host=target[0], target_port=target[1], target_user=target[2])
+    else:
+        link = ssh_pair_link(host, port, ssh_user, local_port, code, pem)
     print(f"配对码: {code}")
     print(f"有效期: {format_ttl(result['ttl'])}，一次性使用")
-    print(f"SSH 网关: {host}:{port}（用户 {ssh_user}）")
-    if added:
-        print(f"已添加受限 SSH 公钥到 authorized_keys（仅允许转发到 127.0.0.1:{config.port}，不能登录 shell）。")
+    if target:
+        print(f"SSH 跳板机: {host}:{port}（用户 {ssh_user}）")
+        print(f"SSH 目标服务器: {target[0]}:{target[1]}（用户 {target[2]}）")
     else:
-        print("authorized_keys 中已有该受限 SSH 公钥。")
+        print(f"SSH 网关: {host}:{port}（用户 {ssh_user}）")
+    if target:
+        allowed = f'127.0.0.1:{config.port} 与 {target[0]}:{target[1]}'
+    else:
+        allowed = f'127.0.0.1:{config.port}'
+    if changed:
+        print(f"已更新受限 SSH 公钥到 authorized_keys（允许转发到 {allowed}，不能登录 shell）。")
+    else:
+        print(f"authorized_keys 中已有该受限 SSH 公钥（允许转发到 {allowed}）。")
+    if target:
+        jump_line = ssh_authorized_key_line(public_line, config.port, extra_forward=extra_forward, jump_only=True)
+        print("如果跳板机是另一台机器（本机 authorized_keys 不是跳板机的），请把下面这行加入跳板机的 ~/.ssh/authorized_keys：")
+        print(jump_line)
+        print("如果跳板机与当前服务器是同一台机器 / 同一个账号，上面的授权已自动生效，无需额外操作。")
     print("一键配对链接（含 SSH 通道配置；复制到手机剪贴板，在 PocketDex Android 应用配置页点「粘贴」）：")
     print(link)
     print("说明: 手机需能访问该 SSH 网关（例如同一校园网）；链接内含仅可转发到 PocketDex 端口的专用密钥，请勿公开分享。")
-    print("      需要 PocketDex Android v0.4.0 及以上。")
+    print("      需要 PocketDex Android v0.5.0 及以上。" if target else "      需要 PocketDex Android v0.4.0 及以上。")
     return 0
 
 
@@ -370,8 +434,10 @@ def build_parser() -> argparse.ArgumentParser:
         parents=[common],
         help="生成经 SSH 网关连接的一键配对链接（服务器在校园网、内网或跳板机后）",
     )
-    ssh_pair.add_argument("--gateway", required=True, metavar="HOST:PORT", help="手机可访问的 SSH 网关地址，如 192.144.128.48:33167")
-    ssh_pair.add_argument("--ssh-user", default=None, help="SSH 登录用户名（默认当前用户）")
+    ssh_pair.add_argument("--gateway", required=True, metavar="HOST:PORT", help="手机可访问的 SSH 网关 / 跳板机地址，如 192.144.128.48:33167")
+    ssh_pair.add_argument("--target", default=None, metavar="HOST:PORT", help="经跳板机跳转后的目标服务器 sshd 地址，如 183.174.228.167:5102（省略表示网关本身就是目标）")
+    ssh_pair.add_argument("--ssh-user", default=None, help="SSH 登录用户名（跳板机与目标服务器默认使用同一用户名）")
+    ssh_pair.add_argument("--target-user", default=None, help="目标服务器 SSH 用户名（默认与 --ssh-user 相同）")
     ssh_pair.add_argument("--local-port", type=int, default=18790, help="手机端本地转发端口（默认 18790）")
     ssh_pair.add_argument("--authorized-keys", default=None, help="authorized_keys 路径（默认 ~/.ssh/authorized_keys）")
     ssh_pair.add_argument("--ttl", type=float, default=600, help="配对码有效期秒数（默认 600，最大 1800）")

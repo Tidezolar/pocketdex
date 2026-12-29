@@ -3,7 +3,7 @@
 PocketDex 的原生 Android 应用壳：首次启动是原生配置页（服务器地址 + 可选的一次性配对码），之后由 WebView 加载服务器下发的 PocketDex 界面，再次启动直接进入应用。界面与 PWA 同源，服务器升级后应用内自动同步；原生层只负责配置、启动与少量桥接。
 
 - 包名：`xyz.tidez.pocketdex`
-- 版本：与仓库根目录 `pocketdex/__init__.py` 的 `VERSION` 保持一致（当前 0.4.0，versionCode 4）
+- 版本：与仓库根目录 `pocketdex/__init__.py` 的 `VERSION` 保持一致（当前 0.5.0，versionCode 5）
 - 系统要求：Android 8.0+（minSdk 26），targetSdk / compileSdk 35
 - 权限：仅 `INTERNET`、`ACCESS_NETWORK_STATE`
 - 依赖：仅 `com.github.mwiede:jsch`（SSH 通道，可选的服务器 SSH 转发）
@@ -22,6 +22,7 @@ PocketDex 的原生 Android 应用壳：首次启动是原生配置页（服务�
 1. 在服务器上运行 `python3 -m pocketdex ssh-pair --gateway <host:port> --ssh-user <SSH 用户名>`。命令会生成/复用 `~/.local/state/pocketdex/ssh/id_ecdsa`，向 `~/.ssh/authorized_keys` 追加一条受限公钥（`restrict,port-forwarding,permitopen="127.0.0.1:8790",command="/bin/false"`，不能登录 shell），并打印含 `ssh_host / ssh_port / ssh_user / ssh_key` 的一键配对链接。
 2. 把整条链接复制到手机剪贴板，在配置页点「粘贴」：自动勾选「通过 SSH 通道连接」、填入网关地址/端口/用户名并载入专用密钥，随后应用在本机 `127.0.0.1:18790` 建立到服务器 `127.0.0.1:8790` 的端口转发，探测 `/api/health` 后进入配对页。
 3. 不粘贴链接时也可手动勾选 SSH 模式并填写网关、端口、SSH 用户名与密码（服务器允许密码登录 SSH 时）；配对链接或密码二选一即可。
+4. **跳板机（ProxyJump 两跳，v0.5.0+）**：目标 sshd 只能从跳板机访问时，在目标服务器上运行 `python3 -m pocketdex ssh-pair --gateway <跳板机:端口> --target <目标sshd:端口> --ssh-user <用户名>`（必要时 `--target-user` 指定目标用户名）。链接额外携带 `ssh_target_host / ssh_target_port / ssh_target_user`，粘贴后配置页的「目标服务器」字段自动填入；应用先登录跳板机，再从跳板机打开到目标 sshd 的转发通道，最后在目标会话上把本机 `127.0.0.1:18790` 转发到目标服务器 `127.0.0.1:8790`。目标服务器的受限公钥行会升级为组合 `permitopen`（`127.0.0.1:8790` + 目标 sshd）；若跳板机是独立机器，把命令额外打印的 `pocketdex-android-jump` 行加入跳板机 `~/.ssh/authorized_keys`。
 
 说明：
 
@@ -30,7 +31,7 @@ PocketDex 的原生 Android 应用壳：首次启动是原生配置页（服务�
 - 应用允许明文 `http://`，方便配合 Tailscale / 局域网 / SSH 隧道使用；公网访问请使用 HTTPS。
 - 应用内不能使用浏览器 Web Push，设置页会提示改用 ntfy 推送（需另装 ntfy App）。
 - WebView 已适配文件选择器，输入区可直接选图上传；返回键优先走页面历史（对话 → 首页），在首页再按返回退出；服务器不可达时显示原生错误页，可重试或更换服务器。
-- 深链：`pocketdex://setup?url=…` 打开配置页并预填地址；`pocketdex://pair?url=…&code=…` 预填地址和配对码并自动连接；带 `ssh_host / ssh_port / ssh_user / ssh_key` 的 `pocketdex://pair?...` 会同时启用 SSH 通道。
+- 深链：`pocketdex://setup?url=…` 打开配置页并预填地址；`pocketdex://pair?url=…&code=…` 预填地址和配对码并自动连接；带 `ssh_host / ssh_port / ssh_user / ssh_key` 的 `pocketdex://pair?...` 会同时启用 SSH 通道，带 `ssh_target_host / ssh_target_port / ssh_target_user` 时启用跳板机两跳。
 
 ## 工程结构
 
@@ -44,7 +45,7 @@ android/
         ├── AndroidManifest.xml
         ├── java/xyz/tidez/pocketdex/
         │   ├── ServerConfig.java                  SharedPreferences 保存服务器地址与 SSH 通道配置
-        │   ├── SshTunnel.java                    内置 SSH 隧道（JSch 端口转发 + TOFU 主机指纹）
+        │   ├── SshTunnel.java                    内置 SSH 隧道（JSch 端口转发 / ProxyJump 两跳 + TOFU 主机指纹）
         │   ├── SetupActivity.java                 原生配置页（桌面入口 + 深链入口）
         │   └── MainActivity.java                  WebView 容器 + JS Bridge（PocketDexAndroid）
         └── res/
@@ -83,7 +84,7 @@ keytool -genkeypair -keystore ~/.android/pocketdex-release.jks \
 cd android && ./gradlew assembleRelease
 "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign \
   --ks ~/.android/pocketdex-release.jks --ks-key-alias pocketdex \
-  --out PocketDex-0.4.0.apk app/build/outputs/apk/release/app-release-unsigned.apk
+  --out PocketDex-0.5.0.apk app/build/outputs/apk/release/app-release-unsigned.apk
 ```
 
 ## JS Bridge
@@ -93,7 +94,7 @@ cd android && ./gradlew assembleRelease
 | 方法 | 说明 |
 | --- | --- |
 | `isAndroidApp()` | 恒为 `true` |
-| `getVersion()` | 应用 `versionName`（如 `0.4.0`） |
+| `getVersion()` | 应用 `versionName`（如 `0.5.0`） |
 | `getServerUrl()` | 当前服务器地址 |
 | `openServerSettings()` | 打开原生配置页（更换服务器） |
 | `reload()` | 重新加载当前页面 |

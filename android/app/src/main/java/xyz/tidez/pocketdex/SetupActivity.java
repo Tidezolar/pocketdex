@@ -57,6 +57,9 @@ public class SetupActivity extends Activity {
     private EditText sshHostInput;
     private EditText sshPortInput;
     private EditText sshUserInput;
+    private EditText sshTargetHostInput;
+    private EditText sshTargetPortInput;
+    private EditText sshTargetUserInput;
     private EditText sshPasswordInput;
     private TextView sshKeyState;
     /** PEM private key currently loaded (from an ssh-pair link or saved config); empty when using password auth. */
@@ -98,6 +101,9 @@ public class SetupActivity extends Activity {
         sshHostInput = findViewById(R.id.setup_ssh_host);
         sshPortInput = findViewById(R.id.setup_ssh_port);
         sshUserInput = findViewById(R.id.setup_ssh_user);
+        sshTargetHostInput = findViewById(R.id.setup_ssh_target_host);
+        sshTargetPortInput = findViewById(R.id.setup_ssh_target_port);
+        sshTargetUserInput = findViewById(R.id.setup_ssh_target_user);
         sshPasswordInput = findViewById(R.id.setup_ssh_password);
         sshKeyState = findViewById(R.id.setup_ssh_key_state);
 
@@ -108,6 +114,12 @@ public class SetupActivity extends Activity {
             sshPortInput.setText(String.valueOf(ServerConfig.getSshPort(this)));
             sshUserInput.setText(ServerConfig.getSshUser(this));
             sshPasswordInput.setText(ServerConfig.getSshPassword(this));
+            String savedTargetHost = ServerConfig.getSshTargetHost(this);
+            if (!savedTargetHost.isEmpty()) {
+                sshTargetHostInput.setText(savedTargetHost);
+                sshTargetPortInput.setText(String.valueOf(ServerConfig.getSshTargetPort(this)));
+                sshTargetUserInput.setText(ServerConfig.getSshTargetUser(this));
+            }
             pendingSshKey = ServerConfig.getSshPrivateKey(this);
             updateSshKeyState();
         }
@@ -240,6 +252,28 @@ public class SetupActivity extends Activity {
                 sshPortInput.setText(String.valueOf(port));
                 String sshUser = uri.getQueryParameter("ssh_user");
                 if (sshUser != null && !sshUser.trim().isEmpty()) sshUserInput.setText(sshUser.trim());
+                // Optional second hop: gateway is a jump host and the target sshd sits behind it.
+                String sshTargetHost = uri.getQueryParameter("ssh_target_host");
+                if (sshTargetHost != null && !sshTargetHost.trim().isEmpty()) {
+                    sshTargetHostInput.setText(sshTargetHost.trim());
+                    int targetPort = ServerConfig.DEFAULT_SSH_PORT;
+                    String targetPortText = uri.getQueryParameter("ssh_target_port");
+                    if (targetPortText != null && !targetPortText.trim().isEmpty()) {
+                        try {
+                            int parsed = Integer.parseInt(targetPortText.trim());
+                            if (parsed > 0 && parsed <= 65535) targetPort = parsed;
+                        } catch (NumberFormatException ignored) {
+                            // Keep the default SSH port.
+                        }
+                    }
+                    sshTargetPortInput.setText(String.valueOf(targetPort));
+                    String sshTargetUser = uri.getQueryParameter("ssh_target_user");
+                    sshTargetUserInput.setText(sshTargetUser == null ? "" : sshTargetUser.trim());
+                } else {
+                    sshTargetHostInput.setText("");
+                    sshTargetPortInput.setText("");
+                    sshTargetUserInput.setText("");
+                }
                 String sshKey = uri.getQueryParameter("ssh_key");
                 pendingSshKey = "";
                 if (sshKey != null && !sshKey.trim().isEmpty()) {
@@ -289,6 +323,9 @@ public class SetupActivity extends Activity {
         String sshHost = "";
         int sshPort = 0;
         String sshUser = "";
+        String sshTargetHost = "";
+        int sshTargetPort = 0;
+        String sshTargetUser = "";
         String sshPassword = "";
         String sshKey = "";
         int sshLocalPort = 0;
@@ -317,6 +354,31 @@ public class SetupActivity extends Activity {
             if (sshUser.isEmpty()) {
                 showStatus(getString(R.string.setup_ssh_invalid_user), true);
                 sshUserInput.requestFocus();
+                return;
+            }
+            // Optional second hop (gateway is a jump host; target sshd is reached from it).
+            sshTargetHost = sshTargetHostInput.getText().toString().trim();
+            String targetPortText = sshTargetPortInput.getText().toString().trim();
+            if (!sshTargetHost.isEmpty()) {
+                int parsedTargetPort = 22;
+                if (!targetPortText.isEmpty()) {
+                    try {
+                        parsedTargetPort = Integer.parseInt(targetPortText);
+                    } catch (NumberFormatException ignored) {
+                        parsedTargetPort = -1;
+                    }
+                }
+                if (parsedTargetPort < 1 || parsedTargetPort > 65535) {
+                    showStatus(getString(R.string.setup_ssh_invalid_target_port), true);
+                    sshTargetPortInput.requestFocus();
+                    return;
+                }
+                sshTargetPort = parsedTargetPort;
+                sshTargetUser = sshTargetUserInput.getText().toString().trim();
+                if (sshTargetUser.isEmpty()) sshTargetUser = sshUser;
+            } else if (!targetPortText.isEmpty()) {
+                showStatus(getString(R.string.setup_ssh_invalid_target_host), true);
+                sshTargetHostInput.requestFocus();
                 return;
             }
             sshPassword = sshPasswordInput.getText().toString();
@@ -354,6 +416,9 @@ public class SetupActivity extends Activity {
         final String fSshHost = sshHost;
         final int fSshPort = sshPort;
         final String fSshUser = sshUser;
+        final String fSshTargetHost = sshTargetHost;
+        final int fSshTargetPort = sshTargetPort;
+        final String fSshTargetUser = sshTargetUser;
         final String fSshPassword = sshPassword;
         final String fSshKey = sshKey;
         final int fSshLocalPort = sshLocalPort;
@@ -366,6 +431,7 @@ public class SetupActivity extends Activity {
             if (fSshMode) {
                 try {
                     SshTunnel.ensureStarted(getApplicationContext(), fSshHost, fSshPort, fSshUser,
+                            fSshTargetHost, fSshTargetPort, fSshTargetUser,
                             fSshPassword, fSshKey, fSshLocalPort);
                 } catch (Exception error) {
                     String message = SshTunnel.describeError(error);
@@ -389,6 +455,7 @@ public class SetupActivity extends Activity {
                 }
                 if (fSshMode) {
                     ServerConfig.saveSshConfig(this, true, fSshHost, fSshPort, fSshUser,
+                            fSshTargetHost, fSshTargetPort, fSshTargetUser,
                             fSshPassword, fSshKey, fSshLocalPort);
                 } else {
                     ServerConfig.setSshEnabled(this, false);
@@ -396,7 +463,7 @@ public class SetupActivity extends Activity {
                 ServerConfig.setBaseUrl(this, base);
                 ServerConfig.setPendingPairCode(this, code);
                 String detail = "已连接" + (result.version.isEmpty() ? "" : " · PocketDex v" + result.version)
-                        + (fSshMode ? "（SSH 通道）" : "");
+                        + (fSshMode ? (fSshTargetHost.isEmpty() ? "（SSH 通道）" : "（SSH 通道 · 经跳板机）") : "");
                 if (!result.appServerConnected) detail += "（Codex app-server 暂未连接，进入应用后可在设置页刷新状态）";
                 showStatus(detail, false);
                 if (fromApp) {

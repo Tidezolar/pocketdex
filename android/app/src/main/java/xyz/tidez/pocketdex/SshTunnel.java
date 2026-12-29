@@ -17,10 +17,16 @@ import java.util.Locale;
  * Optional built-in SSH tunnel for PocketDex servers that are not reachable directly
  * (campus network, firewall, jump host).
  *
- * The app logs into the SSH gateway with the dedicated restricted key from
- * `pocketdex ssh-pair` (or a user-supplied password) and forwards a local loopback port
- * to 127.0.0.1:8790 on the PocketDex server, so the WebView can keep using
- * http://127.0.0.1:&lt;port&gt;. The server-side key is restricted to port forwarding only.
+ * Single hop: log into the PocketDex server itself and forward a local loopback port to
+ * 127.0.0.1:8790 on that server.
+ *
+ * Two hops (ProxyJump style): log into the jump host, open a direct-tcpip channel from the
+ * jump host to the target server's sshd, open a second SSH session through that channel,
+ * then forward the local loopback port to 127.0.0.1:8790 on the target server. The same
+ * restricted key (or password) is used for both hops; the jump host only needs permission
+ * to forward to the target's sshd, and the target only to its own PocketDex port.
+ *
+ * The WebView keeps using http://127.0.0.1:&lt;localPort&gt;.
  */
 final class SshTunnel {
     static final int REMOTE_PORT = 8790;
@@ -28,14 +34,16 @@ final class SshTunnel {
     private static final int SERVER_ALIVE_INTERVAL_MS = 15000;
     private static final int SERVER_ALIVE_COUNT_MAX = 3;
 
-    private static Session session;
+    private static Session session;      // session to the host serving PocketDex (gateway or target)
+    private static Session jumpSession;  // optional jump host session
     private static int localPort = -1;
     private static String signature = "";
 
     private SshTunnel() {}
 
     static synchronized boolean isConnected() {
-        return session != null && session.isConnected();
+        return session != null && session.isConnected()
+                && (jumpSession == null || jumpSession.isConnected());
     }
 
     static synchronized int getLocalPort() {
@@ -44,68 +52,115 @@ final class SshTunnel {
 
     /** Closes the tunnel (if any) and frees the local port. Safe to call from any thread. */
     static synchronized void stop() {
-        Session old = session;
+        Session oldTarget = session;
+        Session oldJump = jumpSession;
         session = null;
+        jumpSession = null;
         localPort = -1;
         signature = "";
-        if (old != null) {
-            try {
-                old.disconnect();
-            } catch (Exception ignored) {
-                // Already closed.
-            }
-        }
+        disconnectQuietly(oldTarget);
+        disconnectQuietly(oldJump);
     }
 
     /**
-     * Makes sure a tunnel to host:port is up, reusing the current session when the
-     * connection parameters did not change. Blocking: call from a background thread.
+     * Makes sure a tunnel is up, reusing the current session when the connection parameters
+     * did not change. Blocking: call from a background thread.
      *
+     * @param host         SSH gateway / jump host
+     * @param port         SSH gateway port
+     * @param user         SSH user on the gateway
+     * @param targetHost   optional final target sshd host reachable from the gateway ("" = single hop)
+     * @param targetPort   optional final target sshd port
+     * @param targetUser   SSH user on the target (blank = same as gateway user)
      * @return the local port forwarded to the server's PocketDex port
      */
     static synchronized int ensureStarted(Context context, String host, int port, String user,
+                                          String targetHost, int targetPort, String targetUser,
                                           String password, String privateKeyPem, int preferredLocalPort)
             throws JSchException {
         Context app = context.getApplicationContext();
-        String sig = host + "|" + port + "|" + user + "|" + preferredLocalPort + "|"
+        String cleanTargetHost = targetHost == null ? "" : targetHost.trim();
+        boolean hasTarget = !cleanTargetHost.isEmpty() && targetPort > 0;
+        String cleanTargetUser = targetUser == null ? "" : targetUser.trim();
+        if (hasTarget && cleanTargetUser.isEmpty()) cleanTargetUser = user;
+        String sig = host + "|" + port + "|" + user + "|"
+                + (hasTarget ? cleanTargetHost + "|" + targetPort + "|" + cleanTargetUser : "-") + "|"
+                + preferredLocalPort + "|"
                 + sha256Hex(((password == null ? "" : password) + "\n" + (privateKeyPem == null ? "" : privateKeyPem))
                 .getBytes(StandardCharsets.UTF_8));
-        if (session != null && session.isConnected() && sig.equals(signature) && localPort == preferredLocalPort) {
+        boolean sameShape = hasTarget
+                ? (jumpSession != null && jumpSession.isConnected())
+                : (jumpSession == null);
+        if (session != null && session.isConnected() && sameShape
+                && sig.equals(signature) && localPort == preferredLocalPort) {
             return localPort;
         }
         stop();
 
+        Session jump = null;
+        Session endpoint = null;
+        try {
+            if (hasTarget) {
+                jump = openSession(app, host, port, user, password, privateKeyPem, host);
+                // Local loopback port on the phone whose traffic is forwarded by the jump host
+                // to the target's sshd; port 0 lets JSch pick a free ephemeral port.
+                int bridgePort = jump.setPortForwardingL("127.0.0.1", 0, cleanTargetHost, targetPort);
+                endpoint = openSession(app, "127.0.0.1", bridgePort, cleanTargetUser,
+                        password, privateKeyPem, cleanTargetHost);
+            } else {
+                endpoint = openSession(app, host, port, user, password, privateKeyPem, host);
+            }
+            endpoint.setPortForwardingL("127.0.0.1", preferredLocalPort, "127.0.0.1", REMOTE_PORT);
+        } catch (Exception error) {
+            disconnectQuietly(endpoint);
+            disconnectQuietly(jump);
+            if (error instanceof JSchException) throw (JSchException) error;
+            throw new JSchException(error.getMessage() == null
+                    ? error.getClass().getSimpleName() : error.getMessage());
+        }
+        session = endpoint;
+        jumpSession = jump;
+        localPort = preferredLocalPort;
+        signature = sig;
+        return localPort;
+    }
+
+    private static Session openSession(Context app, String connectHost, int connectPort, String user,
+                                       String password, String privateKeyPem, String hostKeyId)
+            throws JSchException {
         JSch jsch = new JSch();
-        if (privateKeyPem != null && !privateKeyPem.trim().isEmpty()) {
+        boolean useKey = privateKeyPem != null && !privateKeyPem.trim().isEmpty();
+        if (useKey) {
             jsch.addIdentity("pocketdex", privateKeyPem.getBytes(StandardCharsets.UTF_8), null, null);
         }
-        Session next = jsch.getSession(user, host, port);
-        if (privateKeyPem != null && !privateKeyPem.trim().isEmpty()) {
+        Session next = jsch.getSession(user, connectHost, connectPort);
+        if (useKey) {
             next.setConfig("PreferredAuthentications", "publickey");
         } else {
             next.setPassword(password == null ? "" : password);
             next.setConfig("PreferredAuthentications", "password,keyboard-interactive");
         }
-        next.setHostKeyRepository(new TofuHostKeyRepository(app, host));
+        next.setHostKeyRepository(new TofuHostKeyRepository(app, hostKeyId));
         next.setConfig("StrictHostKeyChecking", "yes");
         next.setServerAliveInterval(SERVER_ALIVE_INTERVAL_MS);
         next.setServerAliveCountMax(SERVER_ALIVE_COUNT_MAX);
         next.setDaemonThread(true);
         try {
             next.connect(CONNECT_TIMEOUT_MS);
-            next.setPortForwardingL("127.0.0.1", preferredLocalPort, "127.0.0.1", REMOTE_PORT);
         } catch (JSchException error) {
-            try {
-                next.disconnect();
-            } catch (Exception ignored) {
-                // Nothing to clean up.
-            }
+            disconnectQuietly(next);
             throw error;
         }
-        session = next;
-        localPort = preferredLocalPort;
-        signature = sig;
-        return localPort;
+        return next;
+    }
+
+    private static void disconnectQuietly(Session target) {
+        if (target == null) return;
+        try {
+            target.disconnect();
+        } catch (Exception ignored) {
+            // Already closed.
+        }
     }
 
     /** Extracts the JSch port-forwarding local port from a configured base URL's port. */
@@ -142,29 +197,32 @@ final class SshTunnel {
         if (lower.contains("forward") && (lower.contains("bind") || lower.contains("port"))) {
             return "手机本地端口被占用，请关闭占用该端口的应用后重试（" + message + "）";
         }
+        if (lower.contains("administratively prohibited") || lower.contains("open failed")) {
+            return "SSH 网关拒绝了端口转发（请确认跳板机已授权转发到目标服务器）";
+        }
         return "SSH 通道连接失败：" + message;
     }
 
     /**
-     * Trust-on-first-use host key check: the first key seen for a gateway is remembered
+     * Trust-on-first-use host key check: the first key seen for a host is remembered
      * (SHA-256 fingerprint in private SharedPreferences); later changes are rejected.
      */
     private static final class TofuHostKeyRepository implements HostKeyRepository {
         private final Context context;
-        private final String host;
+        private final String hostKeyId;
 
-        TofuHostKeyRepository(Context context, String host) {
+        TofuHostKeyRepository(Context context, String hostKeyId) {
             this.context = context.getApplicationContext();
-            this.host = host;
+            this.hostKeyId = hostKeyId;
         }
 
         @Override
         public int check(String host, byte[] key) {
             if (key == null) return NOT_INCLUDED;
             String fingerprint = sha256Hex(key);
-            String stored = ServerConfig.getSshHostKey(context, this.host);
+            String stored = ServerConfig.getSshHostKey(context, hostKeyId);
             if (stored.isEmpty()) {
-                ServerConfig.setSshHostKey(context, this.host, fingerprint);
+                ServerConfig.setSshHostKey(context, hostKeyId, fingerprint);
                 return OK;
             }
             return stored.equalsIgnoreCase(fingerprint) ? OK : CHANGED;
@@ -177,12 +235,12 @@ final class SshTunnel {
 
         @Override
         public void remove(String host, String type) {
-            ServerConfig.setSshHostKey(context, this.host, "");
+            ServerConfig.setSshHostKey(context, hostKeyId, "");
         }
 
         @Override
         public void remove(String host, String type, byte[] key) {
-            ServerConfig.setSshHostKey(context, this.host, "");
+            ServerConfig.setSshHostKey(context, hostKeyId, "");
         }
 
         @Override

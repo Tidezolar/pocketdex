@@ -281,12 +281,16 @@ public class MainActivity extends Activity {
         final String host = ServerConfig.getSshHost(this);
         final int port = ServerConfig.getSshPort(this);
         final String user = ServerConfig.getSshUser(this);
+        final String targetHost = ServerConfig.getSshTargetHost(this);
+        final int targetPort = ServerConfig.getSshTargetPort(this);
+        final String targetUser = ServerConfig.getSshTargetUser(this);
         final String password = ServerConfig.getSshPassword(this);
         final String keyPem = ServerConfig.getSshPrivateKey(this);
         final int localPort = ServerConfig.getSshLocalPort(this);
         new Thread(() -> {
             try {
-                SshTunnel.ensureStarted(getApplicationContext(), host, port, user, password, keyPem, localPort);
+                SshTunnel.ensureStarted(getApplicationContext(), host, port, user,
+                        targetHost, targetPort, targetUser, password, keyPem, localPort);
                 runOnUiThread(() -> {
                     connectingTunnel = false;
                     if (isFinishing() || isDestroyed()) return;
@@ -331,6 +335,13 @@ public class MainActivity extends Activity {
         if (ServerConfig.isSshEnabled(this)) {
             text.append("\nSSH 网关: ").append(ServerConfig.getSshUser(this)).append("@")
                     .append(ServerConfig.getSshHost(this)).append(":").append(ServerConfig.getSshPort(this));
+            String targetHost = ServerConfig.getSshTargetHost(this);
+            if (!targetHost.isEmpty() && ServerConfig.getSshTargetPort(this) > 0) {
+                String targetUser = ServerConfig.getSshTargetUser(this);
+                if (targetUser.isEmpty()) targetUser = ServerConfig.getSshUser(this);
+                text.append("\n目标服务器: ").append(targetUser).append("@")
+                        .append(targetHost).append(":").append(ServerConfig.getSshTargetPort(this));
+            }
         }
         errorDetail.setText(text.toString());
         progressBar.setVisibility(View.GONE);

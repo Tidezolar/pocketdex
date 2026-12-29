@@ -1,6 +1,6 @@
 # PocketDex 设计说明
 
-本文记录 PocketDex v0.4.0 的结构、数据模型、接口与安全边界，供二次开发和排查问题参考。面向使用者的安装与部署步骤见 [README](../README.md)。
+本文记录 PocketDex v0.5.0 的结构、数据模型、接口与安全边界，供二次开发和排查问题参考。面向使用者的安装与部署步骤见 [README](../README.md)。
 
 ## 1. 目标与边界
 
@@ -115,7 +115,7 @@ assets/        上传图片与缓存的本地图片
 连接 `GET /api/ws`，令牌可通过 `Authorization: Bearer`、`Sec-WebSocket-Protocol: pocketdex.v1, token.<token>` 或 `?token=` 传递。连接后服务端先发 `hello`：
 
 ```json
-{"type":"hello","app":"pocketdex","version":"0.4.0","protocol":1,"app_server_connected":true,"server_time":1730000000.0}
+{"type":"hello","app":"pocketdex","version":"0.5.0","protocol":1,"app_server_connected":true,"server_time":1730000000.0}
 ```
 
 客户端可发送 `{"type":"ping"}`，服务端回 `{"type":"pong","ts":…}`。其余为服务端推送事件，前端按 `type` 分发：
@@ -171,17 +171,17 @@ assets/        上传图片与缓存的本地图片
 
 | 组件 | 职责 |
 | --- | --- |
-| `SetupActivity` | 桌面启动入口，同时响应 `pocketdex://setup`、`pocketdex://pair` 深链与「更换服务器」。表单填写服务器地址（可省略 `http://`，`ServerConfig.normalizeBaseUrl` 规范化）与可选 8 位配对码；右上角「粘贴」会把剪贴板内容交给 `applyPairLink()`：识别 `pocketdex://pair?url=…&code=…` 与 `http(s)://host:port/#/pair?code=…` 两种服务器打印的配对链接，自动填入地址与配对码并直接发起连接；不是配对链接时按纯文本填入地址框。点「连接服务器」后请求 `GET /api/health`（连接 6 秒 / 读取 8 秒超时）确认服务可达，保存地址与待用配对码后进入 `MainActivity`。已配置地址时从桌面启动会直接进入应用；深链 `pair?url=…&code=…` 预填并自动连接，`setup?url=…` 只预填地址。v0.4.0 增加 SSH 模式（复选框 + 网关地址 / 端口 / 用户名 / 密码 / 密钥状态）：`applyPairLink()` 识别带 `ssh_host` 的 `pocketdex://pair` 链接，解码 `ssh_key`（URL-safe Base64 的 PEM 私钥）、填好网关与用户名并自动勾选 SSH 模式；`attemptConnect()` 在 SSH 模式下先 `SshTunnel.ensureStarted()` 再探测 `http://127.0.0.1:<localPort>/api/health`，成功后把 SSH 配置与地址写入 `ServerConfig`。 |
-| `MainActivity` | 全屏 WebView 容器：开启 JavaScript / DOM Storage / Database，关闭文件与 content 访问，UA 追加 `PocketDexAndroid/<version>`；启动时加载 `baseUrl + "/"`，若存在一次性待用配对码则改为加载 `/#/pair?code=…`（读出即清除），由 PWA 配对页预填写入。同源导航留在 WebView，其他 http(s) 链接交给系统浏览器；主文档加载失败或 HTTP ≥ 400 时显示原生错误页（重试 / 更换服务器）；返回键在 `canGoBack()` 时走页面历史；实现 `onShowFileChooser`（强制 `image/*`，支持多选）供输入区选图；向页面注入 `window.PocketDexAndroid` JS Bridge。v0.4.0 在 `ServerConfig.isSshEnabled()` 时先经 `startTunnel()` 建好隧道再加载页面；错误页重试、从后台回到前台发现隧道断开时自动重连；Activity finishing 时 `SshTunnel.stop()`。 |
-| `SshTunnel` | 可选的 SSH 隧道（JSch 2.28.10）：按 `ServerConfig` 的 SSH 配置登录网关，并用 `setPortForwardingL("127.0.0.1", localPort, "127.0.0.1", 8790)` 转发到服务器 PocketDex 端口；同一参数下复用已有会话，参数变化/退出时关闭；`setServerAliveInterval(15s)`、`CountMax=3` 检测断网；TOFU 方式用 `HostKeyRepository` 校验主机指纹（首次记录 SHA-256 于 SharedPreferences，变化即拒绝）；`describeError()` 把常见 JSch 异常转成中文提示。 |
-| `ServerConfig` | `SharedPreferences`（文件名 `pocketdex`）保存 `base_url`、一次性 `pending_pair_code`、`last_version`，以及 v0.4.0 的 SSH 配置：`ssh_enabled`、`ssh_host`、`ssh_port`、`ssh_user`、`ssh_password`、`ssh_key`（PEM 私钥）、`ssh_local_port`（默认 18790）和按网关主机保存的主机指纹 `ssh_host_key_<host>`；提供 `normalizeBaseUrl` 与同源判断 `originOf`。设备令牌仍由 PWA 保存在 WebView 的 `localStorage` 中，原生层不读取、不保存令牌。 |
+| `SetupActivity` | 桌面启动入口，同时响应 `pocketdex://setup`、`pocketdex://pair` 深链与「更换服务器」。表单填写服务器地址（可省略 `http://`，`ServerConfig.normalizeBaseUrl` 规范化）与可选 8 位配对码；右上角「粘贴」会把剪贴板内容交给 `applyPairLink()`：识别 `pocketdex://pair?url=…&code=…` 与 `http(s)://host:port/#/pair?code=…` 两种服务器打印的配对链接，自动填入地址与配对码并直接发起连接；不是配对链接时按纯文本填入地址框。点「连接服务器」后请求 `GET /api/health`（连接 6 秒 / 读取 8 秒超时）确认服务可达，保存地址与待用配对码后进入 `MainActivity`。已配置地址时从桌面启动会直接进入应用；深链 `pair?url=…&code=…` 预填并自动连接，`setup?url=…` 只预填地址。v0.4.0 增加 SSH 模式（复选框 + 网关地址 / 端口 / 用户名 / 密码 / 密钥状态）：`applyPairLink()` 识别带 `ssh_host` 的 `pocketdex://pair` 链接，解码 `ssh_key`（URL-safe Base64 的 PEM 私钥）、填好网关与用户名并自动勾选 SSH 模式；`attemptConnect()` 在 SSH 模式下先 `SshTunnel.ensureStarted()` 再探测 `http://127.0.0.1:<localPort>/api/health`，成功后把 SSH 配置与地址写入 `ServerConfig`。v0.5.0 在 SSH 区块新增「目标服务器」（主机 / 端口）与「目标服务器 SSH 用户名」字段：`applyPairLink()` 解析 `ssh_target_host / ssh_target_port / ssh_target_user`（缺失则清空），目标用户名留空时回退到网关用户名，目标端口留空默认 22，非数字或越界给出校验提示；成功后状态提示「（SSH 通道 · 经跳板机）」。 |
+| `MainActivity` | 全屏 WebView 容器：开启 JavaScript / DOM Storage / Database，关闭文件与 content 访问，UA 追加 `PocketDexAndroid/<version>`；启动时加载 `baseUrl + "/"`，若存在一次性待用配对码则改为加载 `/#/pair?code=…`（读出即清除），由 PWA 配对页预填写入。同源导航留在 WebView，其他 http(s) 链接交给系统浏览器；主文档加载失败或 HTTP ≥ 400 时显示原生错误页（重试 / 更换服务器）；返回键在 `canGoBack()` 时走页面历史；实现 `onShowFileChooser`（强制 `image/*`，支持多选）供输入区选图；向页面注入 `window.PocketDexAndroid` JS Bridge。v0.4.0 在 `ServerConfig.isSshEnabled()` 时先经 `startTunnel()` 建好隧道再加载页面；错误页重试、从后台回到前台发现隧道断开时自动重连；Activity finishing 时 `SshTunnel.stop()`。v0.5.0 把 `ssh_target_*` 传给 `SshTunnel.ensureStarted(...)`，错误页在两跳时同时显示目标服务器。 |
+| `SshTunnel` | 可选的 SSH 隧道（JSch 2.28.10）：单跳时按 `ServerConfig` 的 SSH 配置登录网关，并用 `setPortForwardingL("127.0.0.1", localPort, "127.0.0.1", 8790)` 转发到服务器 PocketDex 端口；v0.5.0 两跳时先建立跳板机会话并用 `setPortForwardingL("127.0.0.1", 0, targetHost, targetPort)` 自动分配本地桥接端口，再建立到 `127.0.0.1:<bridgePort>` 的目标会话并在其上把 `127.0.0.1:<localPort>` 转发到 `127.0.0.1:8790`（同一受限密钥同时认证跳板机与目标）；同一参数下复用已有会话，参数变化/退出时关闭（先目标后跳板机）；`setServerAliveInterval(15s)`、`CountMax=3` 检测断网；TOFU 方式用 `HostKeyRepository` 校验主机指纹（按主机首次记录 SHA-256 于 SharedPreferences，变化即拒绝）；`describeError()` 把常见 JSch 异常转成中文提示。 |
+| `ServerConfig` | `SharedPreferences`（文件名 `pocketdex`）保存 `base_url`、一次性 `pending_pair_code`、`last_version`，以及 v0.4.0 的 SSH 配置：`ssh_enabled`、`ssh_host`、`ssh_port`、`ssh_user`、`ssh_password`、`ssh_key`（PEM 私钥）、`ssh_local_port`（默认 18790）和按主机保存的主机指纹 `ssh_host_key_<host>`；v0.5.0 增加 `ssh_target_host`、`ssh_target_port`、`ssh_target_user`（空 / 0 表示单跳）；提供 `normalizeBaseUrl` 与同源判断 `originOf`。设备令牌仍由 PWA 保存在 WebView 的 `localStorage` 中，原生层不读取、不保存令牌。 |
 
 JS Bridge（`window.PocketDexAndroid`，由 `web/js/pages/settings.js` 调用）：
 
 | 方法 | 说明 |
 | --- | --- |
 | `isAndroidApp()` | 恒为 `true`，供 PWA 判断运行在 Android 壳内。 |
-| `getVersion()` | 返回应用 `versionName`（如 `0.4.0`）。 |
+| `getVersion()` | 返回应用 `versionName`（如 `0.5.0`）。 |
 | `getServerUrl()` | 返回当前保存的服务器地址。 |
 | `openServerSettings()` | 以 `EXTRA_CHANGE` 打开原生配置页（设置页「更换服务器」），返回后重新加载起始页。 |
 | `reload()` | 重新加载当前页面。 |
@@ -202,21 +202,21 @@ JS Bridge（`window.PocketDexAndroid`，由 `web/js/pages/settings.js` 调用）
 - **打印配对目标**（`print_pair_targets(base, code)`）：`pocketdex pair` 在生成配对码后打印 `手机访问地址`、`一键配对链接`（`pocketdex://pair?url=<encodeURIComponent(base)>&code=<code>`）与 `网页配对链接`（`{base}/#/pair?code={code}`）；`--url` 可显式覆盖地址。`serve` 启动横幅追加 `phone url`，`doctor` 输出 `access: {listen, urls}`。配对码仍是一次性、默认 10 分钟有效，链接只是把「地址 + 配对码 + 打开应用配对页」打包在一起，不放宽任何服务端校验。
 - **Android 端一键粘贴**：`SetupActivity.pasteFromClipboard()` 调 `applyPairLink()`，识别 `pocketdex://pair?url=…&code=…` 与 `http(s)://…/#/pair?code=…`，填好地址与配对码后立即走 `attemptConnect()`（先 `/api/health` 探测再进入应用）；`scripts/install.sh --lan` 把 `host` 改为 `"0.0.0.0"`，同一 Wi-Fi / 内网的手机可直接访问服务器的内网 IP。
 
-## 12. Android 内置 SSH 通道（v0.4.0）
+## 12. Android 内置 SSH 通道（v0.4.0 单跳 / v0.5.0 跳板机两跳）
 
-针对「服务器在校园网 / 内网、手机只能访问 SSH 网关（如单端口映射 `192.144.128.48:33167` → 服务器 sshd）」的场景，v0.4.0 把 SSH 端口转发放进 Android 应用内，手机端无需 Termux / VPN / 额外中转，服务器端也不暴露新端口。
+针对「服务器在校园网 / 内网、手机只能访问 SSH 网关（如单端口映射 `192.144.128.48:33167` → 服务器 sshd）」，或目标 sshd 只能从跳板机访问（类似桌面 `~/.ssh/config` 的 `ProxyJump`）的场景，v0.4.0 把 SSH 端口转发放进 Android 应用内，v0.5.0 扩展为两跳，手机端无需 Termux / VPN / 额外中转，服务器端也不暴露新端口。
 
 **服务端 `pocketdex ssh-pair`**
 
-- 参数：`--gateway HOST[:PORT]`（必填）、`--ssh-user`（默认当前用户）、`--local-port`（默认 `18790`）、`--authorized-keys`（默认 `~/.ssh/authorized_keys`）、`--ttl`（默认 600 秒）。
+- 参数：`--gateway HOST[:PORT]`（必填）、`--target HOST[:PORT]`（可选，经跳板机跳转后的目标 sshd 地址，省略即网关本身就是目标）、`--ssh-user`（默认当前用户）、`--target-user`（可选，默认同 `--ssh-user`）、`--local-port`（默认 `18790`）、`--authorized-keys`（默认 `~/.ssh/authorized_keys`）、`--ttl`（默认 600 秒）。
 - 密钥：`cli.load_or_create_ssh_key(state_dir)` 在 `<state_dir>/ssh/id_ecdsa` 生成/复用 ECDSA P-256 私钥（PEM `EC PRIVATE KEY`，权限 0600，目录 0700），公钥注释 `pocketdex-android`。
-- 授权：`cli.ensure_authorized_key()` 幂等地向 `authorized_keys` 追加 `restrict,port-forwarding,permitopen="127.0.0.1:<config.port>",command="/bin/false" ecdsa-sha2-nistp256 … pocketdex-android`：禁止 shell / pty / agent 转发等，只允许转发到服务器本机 PocketDex 端口；已存在同一公钥时不重复添加。
-- 链接：`cli.ssh_pair_link()` 生成 `pocketdex://pair?url=http%3A%2F%2F127.0.0.1%3A<local_port>&code=<code>&ssh_host=<host>&ssh_port=<port>&ssh_user=<user>&ssh_key=<base64url(PEM)>`（私钥去掉 `=` 填充）；配对码仍通过 `create_pair_code()` 生成，一次性、默认 10 分钟有效，服务端校验不变。
+- 授权：`cli.ensure_authorized_key()` 找到注释为 `pocketdex-android` 的行就原地更新 / 去重（v0.4 的单 `permitopen` 行会平滑升级为组合行）。单跳时为 `restrict,port-forwarding,permitopen="127.0.0.1:<config.port>",command="/bin/false" ecdsa-sha2-nistp256 … pocketdex-android`；带 `--target` 时为目标主机上的组合授权：`permitopen="127.0.0.1:<config.port>",permitopen="<target_host>:<target_port>"`。若跳板机是独立机器（目标主机的 `authorized_keys` 不是跳板机的），`cmd_ssh_pair` 还会打印一条跳板机专用行 `restrict,port-forwarding,permitopen="<target_host>:<target_port>",command="/bin/false" … pocketdex-android-jump` 供手动加入跳板机；若跳板机与目标为同一台机器 / 同一账号，组合行已自动生效。所有行均禁止 shell / pty / agent 转发，只能转发到被允许的地址。
+- 链接：`cli.ssh_pair_link()` 生成 `pocketdex://pair?url=http%3A%2F%2F127.0.0.1%3A<local_port>&code=<code>&ssh_host=<host>&ssh_port=<port>&ssh_user=<user>&ssh_key=<base64url(PEM)>`（私钥去掉 `=` 填充）；带 `--target` 时追加 `&ssh_target_host=<target_host>&ssh_target_port=<target_port>&ssh_target_user=<target_user>`；配对码仍通过 `create_pair_code()` 生成，一次性、默认 10 分钟有效，服务端校验不变。
 - 说明：重复运行复用同一密钥；删除 `authorized_keys` 中该行即可收回（同一服务器生成的链接共用这把密钥，手机设备令牌仍可逐台在设置页撤销）。
 
 **Android 端**
 
-- `SetupActivity`：新增 SSH 复选框与字段（网关地址、端口、用户名、密码、密钥状态）；`applyPairLink()` 识别 `ssh_host` 并解码 `ssh_key`，自动勾选并填入；无链接时可手动填网关 + 密码。`attemptConnect()` 在 SSH 模式下要求网关 / 端口 / 用户名有效，且密钥或密码至少一项；后台线程先 `SshTunnel.ensureStarted()`，再请求 `http://127.0.0.1:<localPort>/api/health`；成功后 `ServerConfig.saveSshConfig(...)`（含 `ssh_enabled=true`）并保存 `base_url`；任一步失败则关闭隧道并显示中文错误。
-- `SshTunnel`：JSch 2.28.10，`addIdentity("pocketdex", pemBytes, null, null)` 或 `setPassword()`；`StrictHostKeyChecking=yes` + 自定义 `HostKeyRepository` 实现 TOFU（首次见到主机密钥即记录 SHA-256 指纹到 `ssh_host_key_<host>` 并返回 OK，之后不一致返回 CHANGED）；`setPortForwardingL("127.0.0.1", localPort, "127.0.0.1", 8790)`；`setServerAliveInterval(15000)`、`setServerAliveCountMax(3)`；`ensureStarted()` 按 host/port/user/localPort/凭据哈希签名复用已连会话，参数变化时先断开再新建；`describeError()` 把认证失败、超时、主机密钥变化、端口占用等转为中文提示。
-- `MainActivity`：启动（`loadStartUrl()`）、错误页「重试」、从后台回前台发现隧道已断（`onResume`）时在后台线程 `startTunnel()` 重连；`onDestroy()` 仅在 `isFinishing()` 时 `SshTunnel.stop()` 释放本地端口；错误页附加显示当前 SSH 网关 `user@host:port`。
+- `SetupActivity`：新增 SSH 复选框与字段（网关地址、端口、用户名、密码、密钥状态）；v0.5.0 在用户名后增加「目标服务器（可选：网关是跳板机时填写）」主机 + 端口行及「目标服务器 SSH 用户名」输入框；`applyPairLink()` 识别 `ssh_host` 并解码 `ssh_key`，自动勾选并填入，同时解析 `ssh_target_host / ssh_target_port / ssh_target_user`（缺失则清空）；无链接时可手动填网关 + 密码或手动填目标服务器。`attemptConnect()` 在 SSH 模式下要求网关 / 端口 / 用户名有效，密钥或密码至少一项；填写 target host 时端口留空默认 22、非法提示 `setup_ssh_invalid_target_port`，只填 target 端口不填 host 提示 `setup_ssh_invalid_target_host`，target user 留空默认等于网关用户名；后台线程先 `SshTunnel.ensureStarted(...)`，再请求 `http://127.0.0.1:<localPort>/api/health`；成功后 `ServerConfig.saveSshConfig(...)`（含 `ssh_enabled=true` 与 target 字段）并保存 `base_url`；任一步失败则关闭隧道并显示中文错误。
+- `SshTunnel`：JSch 2.28.10，`addIdentity("pocketdex", pemBytes, null, null)` 或 `setPassword()`；`StrictHostKeyChecking=yes` + 自定义 `HostKeyRepository` 实现 TOFU（按主机记录 SHA-256 指纹到 `ssh_host_key_<host>`，首次见到即记录，之后不一致返回 CHANGED）；单跳时在 `session` 上 `setPortForwardingL("127.0.0.1", localPort, "127.0.0.1", 8790)`。两跳（`targetHost` 非空且 `targetPort>0`）：先打开到跳板机的 `jumpSession`，在跳板机会话上 `setPortForwardingL("127.0.0.1", 0, targetHost, targetPort)` 让 JSch 自动分配本地桥接端口 `bridgePort`（JSch 的 `direct-tcpip` 通道），再打开到 `127.0.0.1:<bridgePort>` 的 `session`（目标会话，`hostKeyId` 用 `targetHost`），最后在目标会话上 `setPortForwardingL("127.0.0.1", localPort, "127.0.0.1", 8790)`；同一把受限密钥用于跳板机与目标认证。`setServerAliveInterval(15000)`、`setServerAliveCountMax(3)`；`ensureStarted()` 按 gateway + target + localPort + 凭据哈希签名复用已连会话，参数变化时先断开再新建；`stop()` 先断目标会话再断跳板机会话；`describeError()` 把认证失败、超时、主机密钥变化、端口占用、`administratively prohibited` / `open failed`（跳板机未授权转发）等转为中文提示。
+- `MainActivity`：启动（`loadStartUrl()`）、错误页「重试」、从后台回前台发现隧道已断（`onResume`）时在后台线程 `startTunnel()` 重连（传 gateway + target 参数）；`onDestroy()` 仅在 `isFinishing()` 时 `SshTunnel.stop()` 释放本地端口；错误页附加显示当前 SSH 网关 `user@host:port`（两跳时同时显示目标服务器）。
 - 存储与安全：SSH 配置与 PEM 私钥存于应用私有 `SharedPreferences`（`pocketdex`），WebView 只访问 `http://127.0.0.1:<localPort>`；配对链接含仅可端口转发的私钥，应视同密码保管；应用仍仅申请 `INTERNET` 与 `ACCESS_NETWORK_STATE` 权限。

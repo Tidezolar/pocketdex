@@ -20,6 +20,9 @@ final class ServerConfig {
     private static final String KEY_SSH_PASSWORD = "ssh_password";
     private static final String KEY_SSH_KEY = "ssh_key";
     private static final String KEY_SSH_LOCAL_PORT = "ssh_local_port";
+    private static final String KEY_SSH_TARGET_HOST = "ssh_target_host";
+    private static final String KEY_SSH_TARGET_PORT = "ssh_target_port";
+    private static final String KEY_SSH_TARGET_USER = "ssh_target_user";
     private static final String KEY_SSH_HOST_KEY_PREFIX = "ssh_host_key_";
 
     static final int DEFAULT_SSH_PORT = 22;
@@ -94,13 +97,32 @@ final class ServerConfig {
         return prefs(context).getInt(KEY_SSH_LOCAL_PORT, DEFAULT_SSH_LOCAL_PORT);
     }
 
+    /** Optional second hop: target sshd host reachable from the jump host ("" = single hop). */
+    static String getSshTargetHost(Context context) {
+        String value = prefs(context).getString(KEY_SSH_TARGET_HOST, "");
+        return value == null ? "" : value;
+    }
+
+    static int getSshTargetPort(Context context) {
+        return prefs(context).getInt(KEY_SSH_TARGET_PORT, 0);
+    }
+
+    static String getSshTargetUser(Context context) {
+        String value = prefs(context).getString(KEY_SSH_TARGET_USER, "");
+        return value == null ? "" : value;
+    }
+
     static void saveSshConfig(Context context, boolean enabled, String host, int port, String user,
+                              String targetHost, int targetPort, String targetUser,
                               String password, String privateKeyPem, int localPort) {
         prefs(context).edit()
                 .putBoolean(KEY_SSH_ENABLED, enabled)
                 .putString(KEY_SSH_HOST, host == null ? "" : host.trim())
                 .putInt(KEY_SSH_PORT, port)
                 .putString(KEY_SSH_USER, user == null ? "" : user.trim())
+                .putString(KEY_SSH_TARGET_HOST, targetHost == null ? "" : targetHost.trim())
+                .putInt(KEY_SSH_TARGET_PORT, targetPort)
+                .putString(KEY_SSH_TARGET_USER, targetUser == null ? "" : targetUser.trim())
                 .putString(KEY_SSH_PASSWORD, password == null ? "" : password)
                 .putString(KEY_SSH_KEY, privateKeyPem == null ? "" : privateKeyPem)
                 .putInt(KEY_SSH_LOCAL_PORT, localPort)

@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-v0.4.0-2b2b2b">
+  <img alt="version" src="https://img.shields.io/badge/version-v0.5.0-2b2b2b">
   <img alt="python" src="https://img.shields.io/badge/python-3.11%2B-3776ab">
   <img alt="android" src="https://img.shields.io/badge/android-8.0%2B-3ddc84">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-green">
@@ -37,7 +37,7 @@ PocketDex 是一个单用户、自托管的 Web 应用（PWA）：服务跑在�
 - **完成通知**：Web Push（VAPID，无第三方服务）与 ntfy 双通道；iOS 需先把 PWA 添加到主屏幕才能收到 Web Push。
 - **外观与设置**：跟随系统 / 浅色 / 深色主题；服务器状态、已配对设备、通知设置集中在一个页面。
 - **PWA**：可添加到主屏幕，Service Worker 缓存应用外壳（离线打开界面）；断线自动重连并在顶部提示。
-- **Android 应用**：`android/` 下的原生 Android 壳（Android 8.0+）：首次启动在原生配置页填写服务器地址与配对码（可留空稍后在应用内配对），之后由 WebView 加载服务器下发的界面，再次启动直接进入应用；设置页提供「更换服务器」，支持 `pocketdex://pair` / `pocketdex://setup` 深链；**内置 SSH 通道**：服务器在校园网 / 内网、只开放 SSH 网关时，用 `pocketdex ssh-pair` 生成配对链接，粘贴后自动经 SSH 端口转发连接；应用内无法用浏览器 Web Push，引导改用 ntfy 推送。
+- **Android 应用**：`android/` 下的原生 Android 壳（Android 8.0+）：首次启动在原生配置页填写服务器地址与配对码（可留空稍后在应用内配对），之后由 WebView 加载服务器下发的界面，再次启动直接进入应用；设置页提供「更换服务器」，支持 `pocketdex://pair` / `pocketdex://setup` 深链；**内置 SSH 通道**：服务器在校园网 / 内网、只开放 SSH 网关，或需要先登录跳板机时，用 `pocketdex ssh-pair` 生成配对链接，粘贴后自动经 SSH 端口转发连接（跳板机场景用 `--target` 指定目标 sshd，应用内自动完成两跳）；应用内无法用浏览器 Web Push，引导改用 ntfy 推送。
 
 ## 界面
 
@@ -64,6 +64,12 @@ Android 应用（Android 15 模拟器实测，见下文「Android 应用」）�
 | ![Android 设置](docs/screenshots/android-settings.png) | ![Android 对话](docs/screenshots/android-chat.png) | ![Android SSH 通道配置](docs/screenshots/android-ssh.png) |
 
 > 勾选「通过 SSH 通道连接」后填写（或由 `pocketdex ssh-pair` 配对链接自动填入）SSH 网关、用户名与密钥，由应用内置的 SSH 隧道连接校园网 / 内网服务器。Android 截图中的一次性配对码仅用于测试，已失效。
+
+v0.5.0 新增跳板机（ProxyJump 两跳）支持：配置页在 SSH 区块中增加「目标服务器」字段，连接时先登录跳板机，再从跳板机转发到目标 sshd。
+
+| 配置页 · 跳板机目标服务器 |
+| --- |
+| ![Android 跳板机配置](docs/screenshots/android-ssh-jump.png) |
 
 ## 快速开始
 
@@ -101,7 +107,7 @@ python3 -m pocketdex pair
 | **Tailscale（推荐）** | 服务器和手机加入同一个 tailnet，`config.toml` 里把 `host` 改为 `"0.0.0.0"` 或用 `tailscale serve` 代理本机端口；手机访问 `http://<服务器 tailscale IP>:8790` 或分配的 HTTPS 域名。 |
 | **nginx + HTTPS** | 用 nginx 反向代理到 `127.0.0.1:8790`，并开启 HTTPS（Web Push 需要）。转发 `/` 与 `/api/ws`（WebSocket）即可，不需要额外配置 CSRF。 |
 | **SSH 隧道（临时）** | `ssh -N -L 8790:127.0.0.1:8790 <server>`，随后在电脑浏览器打开 `http://127.0.0.1:8790`。 |
-| **SSH 通道（校园网 / 跳板机，Android 应用内置）** | 服务器没有公网地址、只开放了 SSH 网关时：在服务器运行 `python3 -m pocketdex ssh-pair --gateway <网关地址:端口>`，把打印的一键配对链接复制到手机，在 PocketDex Android 应用配置页点「粘贴」即可。App 用专用受限密钥建立 SSH 端口转发，手机无需安装 Termux / VPN，也不需要额外中转服务。 |
+| **SSH 通道（校园网 / 跳板机，Android 应用内置）** | 服务器没有公网地址、只开放了 SSH 网关，或需要先登录跳板机时：在服务器运行 `python3 -m pocketdex ssh-pair --gateway <跳板机地址:端口> --target <目标 sshd 地址:端口>`（单跳省略 `--target`），把打印的一键配对链接复制到手机，在 PocketDex Android 应用配置页点「粘贴」即可。App 用专用受限密钥建立 SSH 端口转发（两跳时先登录跳板机，再转发到目标 sshd），手机无需安装 Termux / VPN，也不需要额外中转服务。 |
 
 > 手机访问推荐 Tailscale、内网直连或 HTTPS 域名；公网暴露时务必套上 HTTPS。Web Push 在 iOS 上要求站点为 HTTPS 且把应用**添加到主屏幕**后才会收到推送。如果服务器只能经 SSH 网关访问（例如校园网内的服务器），直接用 Android 应用内置的 SSH 通道即可。
 
@@ -109,7 +115,7 @@ python3 -m pocketdex pair
 
 除了把 PWA 添加到主屏幕，也可以安装原生 Android 应用 **PocketDex for Android**（包名 `xyz.tidez.pocketdex`，Android 8.0+）。应用只做两件事：提供原生配置页（服务器地址 + 配对码），并用 WebView 承载服务器下发的界面；对话界面与 PWA 同源，服务器升级后应用内界面自动同步，无需重新安装 APK。
 
-1. 在 [Releases](https://github.com/Tidezolar/pocketdex/releases) 下载 APK（`PocketDex-0.4.0.apk`）并安装；首次安装需允许「安装未知来源应用」。
+1. 在 [Releases](https://github.com/Tidezolar/pocketdex/releases) 下载 APK（`PocketDex-0.5.0.apk`）并安装；首次安装需允许「安装未知来源应用」。
 2. 在服务器上运行 `python3 -m pocketdex pair`：生成一次性配对码（10 分钟内有效），并同时打印**手机访问地址**、**一键配对链接**（`pocketdex://pair?url=…&code=…`）和网页配对链接（`http://<地址>/#/pair?code=…`）。如果只提示「仅监听 127.0.0.1」，用 `./scripts/install.sh --lan` 让手机可直连（或改用 `--url` 指定公网/Tailscale 地址）。
 3. 把「一键配对链接」复制到手机剪贴板，打开 **PocketDex** 点右上角「粘贴」：应用会自动识别链接、填好服务器地址与配对码并直接连接。也可以手动填写：**服务器地址**（如 `http://192.168.1.10:8790`、`https://dex.example.com`，可省略 `http://`），**配对码**可填可不填（留空则进入应用后在配对页输入），点「连接服务器」。
 4. 应用请求 `GET /api/health` 确认服务器可达后进入应用：已填配对码时自动预填到应用内配对页，默认设备名「Android 手机」（可修改），点「配对并连接」进入首页。之后再次打开应用会直接进入主界面；需要换服务器时，在「设置 → Android 应用 → 更换服务器」回到原生配置页（已预填当前地址）。
@@ -129,9 +135,23 @@ python3 -m pocketdex ssh-pair --gateway 192.144.128.48:33167 --ssh-user <你的 
 
 没有配对链接时也可以手动勾选「通过 SSH 通道连接」，填写网关地址、端口、SSH 用户名和密码（服务器允许密码登录 SSH 时）后点「连接服务器」。
 
+**需要先登录跳板机（ProxyJump 两跳）**：如果手机只能连跳板机，目标服务器的 sshd 只能从跳板机访问（例如本机 `~/.ssh/config` 里 `Host aibox-167` 配了 `ProxyJump`），在目标服务器上运行 `ssh-pair` 时加 `--target`：
+
+```bash
+python3 -m pocketdex ssh-pair \
+  --gateway 192.144.128.48:33167 \
+  --target 183.174.228.167:5102 \
+  --ssh-user <SSH 用户名>
+```
+
+（`--gateway` 是手机能直连的跳板机；`--target` 是最终运行 PocketDex 的服务器 sshd 地址:端口；`--ssh-user` 默认跳板机与目标服务器使用同一用户名，需要不同时用 `--target-user` 单独指定目标用户名。）应用内会自动完成两跳：先登录跳板机，在跳板机上打开到目标 sshd 的转发通道，再从目标 sshd 会话把本机 `127.0.0.1:18790` 转发到目标服务器的 `127.0.0.1:8790`。链接会额外携带 `ssh_target_host / ssh_target_port / ssh_target_user`，粘贴后配置页的「目标服务器」字段自动填好。
+
+> - 目标服务器 `authorized_keys` 中该受限密钥的 `permitopen` 会同时允许 `127.0.0.1:8790` 与 `--target` 的 `HOST:PORT`（v0.4 的单跳行会原地升级为组合行）。
+> - 如果跳板机与目标服务器是同一台机器 / 同一个账号（如单端口映射到本机 sshd），目标服务器上的授权已自动生效，无需额外操作；如果跳板机是**另一台独立机器**，`ssh-pair` 会额外打印一条注释为 `pocketdex-android-jump` 的跳板机专用受限公钥行，把它加入跳板机的 `~/.ssh/authorized_keys` 即可（只允许转发到目标 sshd，不能登录 shell）。
+
 > - 配对链接内含只允许端口转发的专用私钥，请像密码一样保管、不要公开分享；应用把密钥与密码保存在私有 `SharedPreferences` 中。首次连接会记住 SSH 主机指纹（TOFU），后续指纹变化会拒绝连接。
 > - 同一台服务器重复运行 `ssh-pair` 会复用同一密钥；不再需要 SSH 通道时，删除 `~/.ssh/authorized_keys` 中注释为 `pocketdex-android` 的那一行即可收回密钥（该密钥供所有用此服务器 `ssh-pair` 链接配对过的手机共用，另可在设置页逐台撤销设备令牌）。
-> - 手机需要能访问 `--gateway` 指定的地址；`ssh-pair` 链接需要 PocketDex Android v0.4.0 及以上。
+> - 手机需要能访问 `--gateway` 指定的地址；单跳 `ssh-pair` 链接需要 PocketDex Android v0.4.0 及以上，带 `--target` 的跳板机链接需要 v0.5.0 及以上。
 
 > - 应用只申请 `INTERNET` 与 `ACCESS_NETWORK_STATE` 权限，允许明文 `http://`（适合 Tailscale / 局域网 / SSH 隧道）；公网访问请用 HTTPS。
 > - 应用内不能使用浏览器 Web Push；锁屏通知请在「设置 → 完成通知」配置 **ntfy**，并安装 ntfy App。
@@ -250,6 +270,7 @@ tools/                图标生成脚本（PWA 与 Android）
 
 | 版本 | 更新内容 |
 | --- | --- |
+| v0.5.0 | 跳板机（ProxyJump 两跳）支持：`pocketdex ssh-pair` 新增 `--target HOST:PORT` 与 `--target-user`；目标服务器 `authorized_keys` 中的受限公钥升级为组合 `permitopen`（PocketDex 端口 + 目标 sshd 地址），独立跳板机另打印一条只允许转发到目标 sshd 的 `pocketdex-android-jump` 公钥行；配对链接追加 `ssh_target_host / ssh_target_port / ssh_target_user`。Android 应用内实现两跳 SSH 隧道：先登录跳板机并从跳板机打开到目标 sshd 的转发通道，再在目标会话上把本地 `127.0.0.1:18790` 转发到 `127.0.0.1:8790`；配置页 SSH 区块新增「目标服务器」主机 / 端口与用户名，粘贴链接自动填入，启动、重试与回前台自动重连。适用于与电脑 `~/.ssh/config` 相同、需要 `ProxyJump` 才能连到服务器 sshd 的场景。 |
 | v0.4.0 | Android 内置 SSH 通道：新增 `pocketdex ssh-pair --gateway host:port`，生成/复用专用受限 ECDSA 密钥（仅允许转发到 `127.0.0.1:8790`，不能登录 shell）、追加到 `authorized_keys` 并打印含 `ssh_host / ssh_port / ssh_user / ssh_key` 的一键配对链接；Android 配置页识别该链接后自动勾选「通过 SSH 通道连接」并填好网关、用户名与密钥（也支持手动填写网关与密码）；应用内用 JSch 建立 SSH 端口转发（本地 `127.0.0.1:18790` → 服务器 `127.0.0.1:8790`），启动、重试与回前台自动重连，首次连接以 TOFU 记住主机指纹。面向服务器在校园网 / 内网、只能经 SSH 网关访问的场景，手机无需 Termux 或额外中转。 |
 | v0.3.0 | 让每个人各自部署的服务器直连更简单：`pocketdex pair` 自动推断手机可达地址并打印手机访问地址、一键配对链接（`pocketdex://pair?…`）与网页配对链接；`serve` 启动横幅与 `doctor` 增加手机访问地址；`install.sh --lan` 一键把监听地址设为 `0.0.0.0` 供同一 Wi-Fi/内网直连；Android 应用配置页「粘贴」支持识别上述配对链接并自动填好地址与配对码后直接连接。 |
 | v0.2.0 | 新增 Android 应用 PocketDex for Android：原生配置页（服务器地址 + 配对码，先验证服务器可达再跳转）、WebView 承载服务器下发的 PWA、设置页「Android 应用」区段与「更换服务器」、`pocketdex://pair` / `pocketdex://setup` 深链、文件选择器与返回键适配、应用内引导使用 ntfy 推送；自适应启动图标与启动图；纯 Android Framework 实现，无第三方依赖。 |

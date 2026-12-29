@@ -179,7 +179,7 @@ class SshPairTests(unittest.TestCase):
         self.assertIn("配对码: ", output)
         self.assertIn("有效期: 10 分钟", output)
         self.assertIn("SSH 网关: 192.144.128.48:33167（用户 zhaoxichao）", output)
-        self.assertIn("已添加受限 SSH 公钥", output)
+        self.assertIn("已更新受限 SSH 公钥", output)
         self.assertIn("pocketdex://pair?url=http%3A%2F%2F127.0.0.1%3A18790&code=", output)
         self.assertIn("&ssh_host=192.144.128.48&ssh_port=33167&ssh_user=zhaoxichao&ssh_key=", output)
         self.assertEqual(len(self.authorized_keys.read_text(encoding="utf-8").splitlines()), 1)
@@ -194,6 +194,59 @@ class SshPairTests(unittest.TestCase):
             cli.main(["ssh-pair", "--config", self.config, "--state", self.state])
         self.assertEqual(ctx.exception.code, 2)
         self.assertIn("gateway", err.getvalue())
+
+
+    def test_ssh_pair_link_with_target_round_trip(self):
+        from urllib.parse import parse_qs, urlparse
+
+        pem, _public = cli.load_or_create_ssh_key(Path(self.state))
+        link = cli.ssh_pair_link(
+            "192.144.128.48", 33167, "zhaoxichao", 18790, "ABCD1234", pem,
+            target_host="183.174.228.167", target_port=5102, target_user="zhaoxichao",
+        )
+        params = parse_qs(urlparse(link).query)
+        self.assertEqual(params["ssh_host"], ["192.144.128.48"])
+        self.assertEqual(params["ssh_port"], ["33167"])
+        self.assertEqual(params["ssh_target_host"], ["183.174.228.167"])
+        self.assertEqual(params["ssh_target_port"], ["5102"])
+        self.assertEqual(params["ssh_target_user"], ["zhaoxichao"])
+
+    def test_ensure_authorized_key_upgrades_to_combined_permitopen(self):
+        _pem, public_line = cli.load_or_create_ssh_key(Path(self.state))
+        self.assertTrue(cli.ensure_authorized_key(public_line, 8790, self.authorized_keys))
+        self.assertTrue(
+            cli.ensure_authorized_key(
+                public_line, 8790, self.authorized_keys, extra_forward=("183.174.228.167", 5102)
+            )
+        )
+        lines = self.authorized_keys.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertIn('permitopen="127.0.0.1:8790"', lines[0])
+        self.assertIn('permitopen="183.174.228.167:5102"', lines[0])
+        self.assertTrue(lines[0].endswith(" pocketdex-android"))
+        self.assertFalse(
+            cli.ensure_authorized_key(
+                public_line, 8790, self.authorized_keys, extra_forward=("183.174.228.167", 5102)
+            )
+        )
+
+    def test_cmd_ssh_pair_with_target_prints_jump_line(self):
+        output = self.run_ssh_pair(
+            "--gateway", "192.144.128.48:33167",
+            "--target", "183.174.228.167:5102",
+            "--ssh-user", "zhaoxichao",
+            "--target-user", "zhaoxichao",
+            "--ttl", "600",
+        )
+        self.assertIn("SSH 跳板机: 192.144.128.48:33167（用户 zhaoxichao）", output)
+        self.assertIn("SSH 目标服务器: 183.174.228.167:5102（用户 zhaoxichao）", output)
+        self.assertIn("&ssh_target_host=183.174.228.167&ssh_target_port=5102&ssh_target_user=zhaoxichao", output)
+        self.assertIn("pocketdex-android-jump", output)
+        authorized = self.authorized_keys.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(authorized), 1)
+        self.assertIn('permitopen="127.0.0.1:8790"', authorized[0])
+        self.assertIn('permitopen="183.174.228.167:5102"', authorized[0])
+        self.assertTrue(authorized[0].endswith(" pocketdex-android"))
 
 
 if __name__ == "__main__":
