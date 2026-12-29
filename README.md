@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-v0.6.0-2b2b2b">
+  <img alt="version" src="https://img.shields.io/badge/version-v0.6.1-2b2b2b">
   <img alt="python" src="https://img.shields.io/badge/python-3.11%2B-3776ab">
   <img alt="android" src="https://img.shields.io/badge/android-8.0%2B-3ddc84">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-green">
@@ -116,7 +116,7 @@ python3 -m pocketdex pair
 
 除了把 PWA 添加到主屏幕，也可以安装原生 Android 应用 **PocketDex for Android**（包名 `xyz.tidez.pocketdex`，Android 8.0+）。应用只做两件事：提供原生配置页（服务器地址 + 配对码），并用 WebView 承载服务器下发的界面；对话界面与 PWA 同源，服务器升级后应用内界面自动同步，无需重新安装 APK。
 
-1. 在 [Releases](https://github.com/Tidezolar/pocketdex/releases) 下载 APK（`PocketDex-0.6.0.apk`）并安装；首次安装需允许「安装未知来源应用」。
+1. 在 [Releases](https://github.com/Tidezolar/pocketdex/releases) 下载 APK（`PocketDex-0.6.1.apk`）并安装；首次安装需允许「安装未知来源应用」。
 2. 在服务器上运行 `python3 -m pocketdex pair`：生成一次性配对码（10 分钟内有效），并同时打印**手机访问地址**、**一键配对链接**（`pocketdex://pair?url=…&code=…`）和网页配对链接（`http://<地址>/#/pair?code=…`）。如果只提示「仅监听 127.0.0.1」，用 `./scripts/install.sh --lan` 让手机可直连（或改用 `--url` 指定公网/Tailscale 地址）。
 3. 把「一键配对链接」复制到手机剪贴板，打开 **PocketDex** 点右上角「粘贴」：应用会自动识别链接、填好服务器地址与配对码并直接连接。也可以手动填写：**服务器地址**（如 `http://192.168.1.10:8790`、`https://dex.example.com`，可省略 `http://`），**配对码**可填可不填（留空则进入应用后在配对页输入），点「连接服务器」。
 4. 应用请求 `GET /api/health` 确认服务器可达后进入应用：已填配对码时自动预填到应用内配对页，默认设备名「Android 手机」（可修改），点「配对并连接」进入首页。之后再次打开应用会直接进入主界面；需要换服务器时，在「设置 → Android 应用 → 更换服务器」回到原生配置页（已预填当前地址）。
@@ -271,6 +271,7 @@ tools/                图标生成脚本（PWA 与 Android）
 
 | 版本 | 更新内容 |
 | --- | --- |
+| v0.6.1 | 文件列表性能优化：服务端改用 `os.scandir`，只对排序后展示的前 500 项执行 `stat()`，普通条目跳过逐项 `resolve()`（仅符号链接解析并校验主目录边界）；实测 316 项目录耗时由约 29ms 降至 3ms，3000 项目录由约 186ms 降至 8ms。前端目录列表增加会话内缓存与后台静默刷新、返回目录时恢复滚动位置，长列表使用 `content-visibility` 降低渲染开销，手动刷新时按钮显示加载动画。Web 静态资源缓存版本更新为 `pocketdex-v0.6.1`。 |
 | v0.6.0 | 支持在应用内查看服务器文件：新增 `GET /api/files?path=` 目录列表与 `GET /api/files/read?path=` 文件读取接口（限用户主目录，Markdown 文件内相对图片自动改写为本地图片签名 URL）；首页右上角与项目页新增文件浏览器入口，可查看 Markdown、文本/代码（语法高亮）、图片，直接播放视频/音频，PDF 与其他二进制文件通过签名 `GET /api/local-file` 链接在系统浏览器中打开或下载。目录列表跳过隐藏文件并展示大小与修改时间。对话消息里的本地 Markdown 文档链接（绝对路径、相对项目目录或 `file://`）点击后直接在应用内打开，文档之间的相对链接按当前文件所在目录解析。Web 静态资源缓存版本同步更新。 |
 | v0.5.2 | 优化对话加载与思考过程展示：打开对话时历史接口使用 `lite=1` 精简载荷，命令输出改为展开时按需获取（新增 `GET /api/threads/{tid}/items/{item_id}?turn_id=` 详情接口），折叠的命令/文件/工具卡片不再预先渲染正文，首屏批量挂载 DOM；API JSON 响应支持 gzip 压缩。同一轮内零散的思考条目合并成一张「思考过程 · N 步」折叠卡片，默认只显示步数，展开后按去重后的简洁步骤列表展示，不再直接展示原始推理正文。Web 静态资源缓存版本同步更新。 |
 | v0.5.1 | 修复首页顶部「下拉刷新」指示器一直显示并旋转的问题：指示器默认隐藏，只有从顶部下拉时才出现，拉过阈值显示「松开刷新」，松手刷新时显示「刷新中…」，完成后隐藏；同时让首页加载返回可等待的 Promise，避免刷新指示器提前消失。Web 静态资源缓存版本同步更新，服务端更新后手机刷新/重开应用即可生效。 |

@@ -1,6 +1,6 @@
 # PocketDex 设计说明
 
-本文记录 PocketDex v0.6.0 的结构、数据模型、接口与安全边界，供二次开发和排查问题参考。面向使用者的安装与部署步骤见 [README](../README.md)。
+本文记录 PocketDex v0.6.1 的结构、数据模型、接口与安全边界，供二次开发和排查问题参考。面向使用者的安装与部署步骤见 [README](../README.md)。
 
 ## 1. 目标与边界
 
@@ -49,7 +49,8 @@
 
 - `web/js/app.js` 负责启动、登录态检查、WebSocket 生命周期与全局连接状态条。
 - `web/js/pages/chat.js` 负责消息流合并（按 item id 更新块）、流式节流渲染、向上滚动分页、附件上传、审批弹层、中断/steer、重命名。
-- `web/js/pages/files.js` 提供服务器文件浏览器（`#/files?path=`）与文件查看页（`#/file?path=`）：目录列表、Markdown / 文本代码 / 图片预览、视频与音频内嵌播放、PDF/二进制「打开 / 下载」外部打开、所在目录跳转；首页右上角与项目页「文件」按钮是入口。
+- `web/js/pages/files.js` 提供服务器文件浏览器（`#/files?path=`）与文件查看页（`#/file?path=`）：目录列表、Markdown / 文本代码 / 图片预览、视频与音频内嵌播放、PDF/二进制「打开 / 下载」外部打开、所在目录跳转；首页右上角与项目页「文件」按钮是入口。目录列表在会话内缓存并后台静默刷新，返回目录时恢复滚动位置。
+- `bridge.list_files` 使用 `os.scandir` 读取目录，先按「目录优先、名称不区分大小写」排序，再只对前 500 项执行 `stat()` 组装返回数据；普通文件不逐项 `resolve()`，仅符号链接会解析并校验是否仍在用户主目录内。
 - `web/js/markdown.js` 使用本地 vendor（marked + DOMPurify + highlight.js），在严格 CSP 下渲染 Markdown 与 GFM 表格，并增强代码块复制、图片预览；对话中的本地文档链接（绝对路径、相对工作目录、`file://`）会改写为应用内 `#/file?path=` 路由，文件查看页内的相对链接按当前文件所在目录解析。
 - `web/sw.js` 缓存应用外壳；`index.html` 与 `sw.js` 响应 `Cache-Control: no-cache`，发布新前端时浏览器会重新校验脚本。
 
@@ -120,7 +121,7 @@ assets/        上传图片与缓存的本地图片
 连接 `GET /api/ws`，令牌可通过 `Authorization: Bearer`、`Sec-WebSocket-Protocol: pocketdex.v1, token.<token>` 或 `?token=` 传递。连接后服务端先发 `hello`：
 
 ```json
-{"type":"hello","app":"pocketdex","version":"0.6.0","protocol":1,"app_server_connected":true,"server_time":1730000000.0}
+{"type":"hello","app":"pocketdex","version":"0.6.1","protocol":1,"app_server_connected":true,"server_time":1730000000.0}
 ```
 
 客户端可发送 `{"type":"ping"}`，服务端回 `{"type":"pong","ts":…}`。其余为服务端推送事件，前端按 `type` 分发：

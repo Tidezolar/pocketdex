@@ -508,46 +508,74 @@ class Bridge:
         path = safe_user_path(raw_path)
         if not path.is_dir():
             raise BridgeError("不是目录", 400, "not_directory")
+        # Collect names and types with scandir; normal entries need no resolve()
+        # and are only stat()ed after sorting/slicing to the visible page.
+        candidates: list[tuple[str, str, str, os.stat_result | None]] = []
         try:
-            children = list(path.iterdir())
+            with os.scandir(path) as iterator:
+                for entry in iterator:
+                    if entry.name.startswith("."):
+                        continue
+                    try:
+                        if entry.is_symlink():
+                            target = Path(entry.path).resolve(strict=True)
+                            target.relative_to(home)
+                            info = target.stat()
+                            if stat.S_ISDIR(info.st_mode):
+                                kind = "dir"
+                            elif stat.S_ISREG(info.st_mode):
+                                kind = "file"
+                            else:
+                                continue
+                            candidates.append((kind, entry.name, str(target), info))
+                        elif entry.is_dir(follow_symlinks=False):
+                            candidates.append(("dir", entry.name, entry.path, None))
+                        elif entry.is_file(follow_symlinks=False):
+                            candidates.append(("file", entry.name, entry.path, None))
+                    except (OSError, ValueError, RuntimeError):
+                        continue
         except OSError:
             raise BridgeError("无法读取该目录", 400, "invalid_path")
+        candidates.sort(key=lambda item: (item[0] != "dir", item[1].casefold()))
         entries: list[dict] = []
-        for child in children:
-            if child.name.startswith("."):
-                continue
-            try:
-                resolved = child.resolve(strict=True)
-                resolved.relative_to(home)
-                info = resolved.stat()
-                if hasattr(os, "getuid") and info.st_uid != os.getuid():
+        truncated = len(candidates) > MAX_FILE_LIST
+        uid = os.getuid() if hasattr(os, "getuid") else None
+        for kind, name, full_path, cached_info in candidates:
+            if len(entries) >= MAX_FILE_LIST:
+                break
+            if cached_info is not None:
+                info = cached_info
+                resolved_path = full_path
+            else:
+                try:
+                    info = os.stat(full_path, follow_symlinks=False)
+                except OSError:
                     continue
-                if stat.S_ISDIR(info.st_mode):
-                    kind = "dir"
-                elif stat.S_ISREG(info.st_mode):
-                    kind = "file"
-                else:
+                if stat.S_ISLNK(info.st_mode):
                     continue
-            except (OSError, ValueError, RuntimeError):
+                if kind == "dir" and not stat.S_ISDIR(info.st_mode):
+                    continue
+                if kind == "file" and not stat.S_ISREG(info.st_mode):
+                    continue
+                resolved_path = full_path
+            if uid is not None and info.st_uid != uid:
                 continue
             item = {
-                "name": child.name,
-                "path": str(resolved),
+                "name": name,
+                "path": resolved_path,
                 "type": kind,
                 "mtime": int(info.st_mtime),
             }
             if kind == "file":
                 item["size"] = int(info.st_size)
-                item["ext"] = resolved.suffix.lower().lstrip(".")
+                item["ext"] = Path(name).suffix.lower().lstrip(".")
             entries.append(item)
-        entries.sort(key=lambda item: (item["type"] != "dir", item["name"].casefold()))
-        truncated = len(entries) > MAX_FILE_LIST
         return {
             "path": str(path),
             "name": path.name or str(path),
             "parent": str(path.parent) if path != home else None,
             "is_home": path == home,
-            "entries": entries[:MAX_FILE_LIST],
+            "entries": entries,
             "truncated": truncated,
         }
 

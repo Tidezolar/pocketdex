@@ -293,6 +293,37 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             self.bridge.read_file("relative.txt")
         self.assertEqual(ctx.exception.code, "invalid_path")
 
+    def test_list_files_symlinks_and_limit(self):
+        docs = self.project_a / "links"
+        docs.mkdir()
+        (docs / "ok.txt").write_text("ok", encoding="utf-8")
+        (docs / "sub").mkdir()
+        outside_file = self.outside / "secret.txt"
+        outside_file.write_text("secret", encoding="utf-8")
+        os.symlink(outside_file, docs / "escape.txt")
+        os.symlink(docs / "sub", docs / "sub-link")
+        os.symlink(docs / "ok.txt", docs / "alias.txt")
+        os.symlink(docs / "missing.txt", docs / "broken.txt")
+        view = self.bridge.list_files(str(docs))
+        names = [entry["name"] for entry in view["entries"]]
+        self.assertEqual(names, ["sub", "sub-link", "alias.txt", "ok.txt"])
+        alias = next(entry for entry in view["entries"] if entry["name"] == "alias.txt")
+        self.assertEqual(alias["path"], str((docs / "ok.txt").resolve()))
+        self.assertEqual(alias["type"], "file")
+        sub_link = next(entry for entry in view["entries"] if entry["name"] == "sub-link")
+        self.assertEqual(sub_link["path"], str((docs / "sub").resolve()))
+        self.assertEqual(sub_link["type"], "dir")
+
+        many = self.project_a / "many"
+        many.mkdir()
+        for index in range(520):
+            (many / f"f{index:03d}.txt").touch()
+        capped = self.bridge.list_files(str(many))
+        self.assertEqual(len(capped["entries"]), 500)
+        self.assertTrue(capped["truncated"])
+        self.assertEqual(capped["entries"][0]["name"], "f000.txt")
+        self.assertEqual(capped["entries"][-1]["name"], "f499.txt")
+
     # -- thread / turns ---------------------------------------------------
     async def test_get_thread_and_turns_pagination(self):
         thread = await self.bridge.get_thread("thr_alpha_1")

@@ -5,6 +5,25 @@ import { esc, icon, timeAgo } from '../ui.js';
 import { navigate, filesUrl, fileUrl } from '../router.js';
 import { renderMarkdown, enhanceMarkdown } from '../markdown.js';
 
+const DIR_CACHE_LIMIT = 24;
+const dirCache = new Map();
+const dirScroll = new Map();
+
+function getCachedDir(path) {
+  return dirCache.get(path) || null;
+}
+
+function rememberDir(requestedPath, data) {
+  const keys = new Set([requestedPath, data && data.path].filter(Boolean));
+  for (const key of keys) {
+    dirCache.delete(key);
+    dirCache.set(key, data);
+  }
+  while (dirCache.size > DIR_CACHE_LIMIT) {
+    dirCache.delete(dirCache.keys().next().value);
+  }
+}
+
 function formatSize(bytes) {
   if (bytes == null || Number.isNaN(Number(bytes))) return '';
   const value = Number(bytes);
@@ -60,12 +79,24 @@ export function FilesPage({ root, params }) {
 
   const $ = (sel) => root.querySelector(sel);
   const listEl = $('#file-list');
+  const bodyEl = $('#files-body');
   const titleEl = $('#files-title');
   const crumbEl = $('#files-crumb');
   const pathEl = $('#files-path');
+  const refreshBtn = $('#btn-refresh');
+  const savedScroll = dirScroll.get(path) || 0;
   let destroyed = false;
   let loading = false;
+  let requestSeq = 0;
   let loaded = false;
+  let scrollRestored = false;
+  let lastSignature = '';
+  let canonicalPath = path;
+
+  function setRefreshState(active) {
+    refreshBtn.classList.toggle('is-loading', active);
+    refreshBtn.disabled = active;
+  }
 
   function rowHtml(entry) {
     const isDir = entry.type === 'dir';
@@ -77,12 +108,14 @@ export function FilesPage({ root, params }) {
           <span class="file-row-name">${esc(entry.name)}</span>
           <span class="file-row-meta">${esc(meta)}</span>
         </span>
-        ${icon('right', 16, 'file-row-chev')}
+        <span class="file-row-chev" aria-hidden="true"></span>
       </button>`;
   }
 
   function render(data) {
+    const keepScroll = scrollRestored ? bodyEl.scrollTop : savedScroll;
     const currentPath = data.path || path;
+    canonicalPath = currentPath;
     const name = data.name || currentPath.split('/').filter(Boolean).pop() || currentPath;
     titleEl.textContent = name;
     crumbEl.textContent = data.is_home ? '服务器文件 · 主目录' : '服务器文件';
@@ -114,31 +147,54 @@ export function FilesPage({ root, params }) {
       parts.push(`<div class="file-notice">${icon('warning', 16)}<span>目录项较多，仅显示前 500 项</span></div>`);
     }
     listEl.innerHTML = parts.join('');
+    scrollRestored = true;
+    if (keepScroll > 0) bodyEl.scrollTop = keepScroll;
   }
 
-  async function load() {
-    if (loading) return;
+  function showError(message) {
+    listEl.innerHTML = errorHtml('无法打开目录', message || '');
+    const retry = listEl.querySelector('#retry-btn');
+    if (retry) retry.addEventListener('click', () => load({ force: true }));
+  }
+
+  async function load({ force = false } = {}) {
+    if (loading && !force) return;
+    const seq = ++requestSeq;
     loading = true;
-    if (!loaded) {
+    setRefreshState(true);
+    const cached = getCachedDir(path);
+    if (cached && !loaded) {
+      loaded = true;
+      lastSignature = JSON.stringify(cached);
+      render(cached);
+    } else if (!loaded) {
       listEl.innerHTML = '<div class="list-loading"><span class="spinner"></span>加载文件…</div>';
     }
     try {
       const data = await api.files(path);
-      if (destroyed) return;
-      loaded = true;
-      render(data);
+      if (destroyed || seq !== requestSeq) return;
+      const signature = JSON.stringify(data);
+      if (!loaded || signature !== lastSignature) {
+        rememberDir(path, data);
+        loaded = true;
+        lastSignature = signature;
+        render(data);
+      } else {
+        rememberDir(path, data);
+      }
     } catch (error) {
-      if (destroyed) return;
-      listEl.innerHTML = errorHtml('无法打开目录', error.message || '');
-      const retry = listEl.querySelector('#retry-btn');
-      if (retry) retry.addEventListener('click', () => load());
+      if (destroyed || seq !== requestSeq) return;
+      if (!loaded) showError(error.message || '');
     } finally {
-      loading = false;
+      if (seq === requestSeq) {
+        loading = false;
+        setRefreshState(false);
+      }
     }
   }
 
   $('#btn-back').addEventListener('click', () => goBack('/'));
-  $('#btn-refresh').addEventListener('click', () => load());
+  refreshBtn.addEventListener('click', () => load({ force: true }));
   listEl.addEventListener('click', (event) => {
     const row = event.target.closest('[data-nav-path]');
     if (!row) return;
@@ -149,7 +205,13 @@ export function FilesPage({ root, params }) {
   });
   load();
 
-  return { unmount() { destroyed = true; } };
+  return {
+    unmount() {
+      dirScroll.set(canonicalPath, bodyEl.scrollTop);
+      if (path !== canonicalPath) dirScroll.set(path, bodyEl.scrollTop);
+      destroyed = true;
+    },
+  };
 }
 
 export function FilePage({ root, params }) {

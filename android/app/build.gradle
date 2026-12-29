@@ -10,8 +10,8 @@ android {
         applicationId "xyz.tidez.pocketdex"
         minSdk 26
         targetSdk 35
-        versionCode 8
-        versionName "0.6.0"
+        versionCode 9
+        versionName "0.6.1"
         // The app is a thin client for the user's own PocketDex server: no bundled keys,
         // no analytics, no third-party SDKs (JSch is only for the optional SSH tunnel).
     }
