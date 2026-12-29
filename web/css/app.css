@@ -165,11 +165,15 @@ a { color: var(--blue); }
 
 /* ---------- home ---------- */
 .ptr {
-  position: absolute; top: 0; left: 50%; transform: translate(-50%, 0);
+  position: absolute; top: 6px; left: 50%; transform: translate(-50%, -28px);
   display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-3);
-  pointer-events: none; opacity: .9; white-space: nowrap; transition: transform .12s;
+  pointer-events: none; opacity: 0; visibility: hidden; white-space: nowrap; z-index: 3;
+  transition: transform .18s ease, opacity .15s ease, visibility .18s;
 }
+.ptr.visible { opacity: .95; visibility: visible; }
+.ptr .spinner { animation: none; }
 .ptr.ready { color: var(--text); }
+.ptr.refreshing .spinner { animation: spin .8s linear infinite; }
 .home-section { max-width: 760px; margin: 0 auto; }
 .section-head { display: flex; align-items: center; justify-content: space-between; margin: 14px 4px 9px; }
 .section-title {

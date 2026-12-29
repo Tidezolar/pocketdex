@@ -20,7 +20,7 @@ export function HomePage({ root, ctx }) {
         </div>
       </header>
       <main class="page-body" id="home-body">
-        <div class="ptr" id="ptr"><span class="spinner"></span><span>下拉刷新</span></div>
+        <div class="ptr" id="ptr" aria-hidden="true"><span class="spinner"></span><span id="ptr-text">下拉刷新</span></div>
         <div id="home-content">
           <div class="section-head"><span class="section-title">最近对话</span></div>
           <div class="thread-list">${threadSkeletonHtml(4)}</div>
@@ -34,11 +34,20 @@ export function HomePage({ root, ctx }) {
   const contentEl = $('#home-content');
   const pillEl = $('#conn-pill');
   const ptrEl = $('#ptr');
+  const ptrTextEl = $('#ptr-text');
   let destroyed = false;
   let loading = false;
+  let loadPromise = null;
   let reloadTimer = null;
   let touchStartY = null;
   let pulling = false;
+  let refreshing = false;
+
+  function resetPtr() {
+    ptrEl.style.transform = '';
+    ptrEl.classList.remove('visible', 'ready', 'refreshing');
+    ptrTextEl.textContent = '下拉刷新';
+  }
 
   function updatePill(state) {
     pillEl.classList.remove('ok', 'warn', 'bad');
@@ -107,22 +116,26 @@ export function HomePage({ root, ctx }) {
     contentEl.innerHTML = parts.join('');
   }
 
-  async function load({ silent = false } = {}) {
-    if (loading) return;
+  function load({ silent = false } = {}) {
+    if (loading) return loadPromise;
     loading = true;
     if (!silent && !contentEl.querySelector('.home-section')) {
       contentEl.innerHTML = `<div class="section-head"><span class="section-title">最近对话</span></div><div class="thread-list">${threadSkeletonHtml(4)}</div>`;
     }
-    try {
-      const data = await api.projects();
-      if (destroyed) return;
-      renderData(data);
-    } catch (error) {
-      if (destroyed) return;
-      if (!silent) renderError(error.message);
-    } finally {
-      loading = false;
-    }
+    loadPromise = (async () => {
+      try {
+        const data = await api.projects();
+        if (destroyed) return;
+        renderData(data);
+      } catch (error) {
+        if (destroyed) return;
+        if (!silent) renderError(error.message);
+      } finally {
+        loading = false;
+        loadPromise = null;
+      }
+    })();
+    return loadPromise;
   }
 
   function scheduleReload() {
@@ -165,21 +178,28 @@ export function HomePage({ root, ctx }) {
     }).catch(() => navigate('/settings'));
   });
 
-  // Pull to refresh (touch).
+  // Pull to refresh (touch). The indicator stays hidden until the user pulls down at the top.
   bodyEl.addEventListener('touchstart', (event) => {
-    if (bodyEl.scrollTop <= 0 && event.touches.length === 1) {
+    if (!refreshing && bodyEl.scrollTop <= 0 && event.touches.length === 1) {
       touchStartY = event.touches[0].clientY;
       pulling = true;
     }
   }, { passive: true });
   bodyEl.addEventListener('touchmove', (event) => {
     if (!pulling || touchStartY === null) return;
-    if (bodyEl.scrollTop > 0) { pulling = false; ptrEl.style.transform = ''; ptrEl.classList.remove('ready'); return; }
+    if (bodyEl.scrollTop > 0) { pulling = false; touchStartY = null; resetPtr(); return; }
     const delta = event.touches[0].clientY - touchStartY;
     if (delta > 0) {
-      const shift = Math.min(delta * 0.4, 60);
+      const shift = Math.min(delta * 0.4, 48);
+      const ready = shift > 34;
       ptrEl.style.transform = `translate(-50%, ${shift}px)`;
-      ptrEl.classList.toggle('ready', shift > 38);
+      ptrEl.classList.add('visible');
+      ptrEl.classList.toggle('ready', ready);
+      ptrTextEl.textContent = ready ? '松开刷新' : '下拉刷新';
+    } else {
+      ptrEl.style.transform = '';
+      ptrEl.classList.remove('visible', 'ready');
+      ptrTextEl.textContent = '下拉刷新';
     }
   }, { passive: true });
   const endPull = () => {
@@ -187,9 +207,16 @@ export function HomePage({ root, ctx }) {
     pulling = false;
     touchStartY = null;
     const ready = ptrEl.classList.contains('ready');
-    ptrEl.style.transform = '';
+    if (!ready) { resetPtr(); return; }
+    refreshing = true;
+    ptrEl.style.transform = 'translate(-50%, 12px)';
+    ptrEl.classList.add('visible', 'refreshing');
     ptrEl.classList.remove('ready');
-    if (ready) load({ silent: true });
+    ptrTextEl.textContent = '刷新中…';
+    Promise.resolve(load({ silent: true })).finally(() => {
+      refreshing = false;
+      resetPtr();
+    });
   };
   bodyEl.addEventListener('touchend', endPull, { passive: true });
   bodyEl.addEventListener('touchcancel', endPull, { passive: true });

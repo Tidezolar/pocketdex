@@ -3,7 +3,7 @@
 PocketDex 的原生 Android 应用壳：首次启动是原生配置页（服务器地址 + 可选的一次性配对码），之后由 WebView 加载服务器下发的 PocketDex 界面，再次启动直接进入应用。界面与 PWA 同源，服务器升级后应用内自动同步；原生层只负责配置、启动与少量桥接。
 
 - 包名：`xyz.tidez.pocketdex`
-- 版本：与仓库根目录 `pocketdex/__init__.py` 的 `VERSION` 保持一致（当前 0.5.0，versionCode 5）
+- 版本：与仓库根目录 `pocketdex/__init__.py` 的 `VERSION` 保持一致（当前 0.5.1，versionCode 6）
 - 系统要求：Android 8.0+（minSdk 26），targetSdk / compileSdk 35
 - 权限：仅 `INTERNET`、`ACCESS_NETWORK_STATE`
 - 依赖：仅 `com.github.mwiede:jsch`（SSH 通道，可选的服务器 SSH 转发）
@@ -84,7 +84,7 @@ keytool -genkeypair -keystore ~/.android/pocketdex-release.jks \
 cd android && ./gradlew assembleRelease
 "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign \
   --ks ~/.android/pocketdex-release.jks --ks-key-alias pocketdex \
-  --out PocketDex-0.5.0.apk app/build/outputs/apk/release/app-release-unsigned.apk
+  --out PocketDex-0.5.1.apk app/build/outputs/apk/release/app-release-unsigned.apk
 ```
 
 ## JS Bridge
@@ -94,7 +94,7 @@ cd android && ./gradlew assembleRelease
 | 方法 | 说明 |
 | --- | --- |
 | `isAndroidApp()` | 恒为 `true` |
-| `getVersion()` | 应用 `versionName`（如 `0.5.0`） |
+| `getVersion()` | 应用 `versionName`（如 `0.5.1`） |
 | `getServerUrl()` | 当前服务器地址 |
 | `openServerSettings()` | 打开原生配置页（更换服务器） |
 | `reload()` | 重新加载当前页面 |
