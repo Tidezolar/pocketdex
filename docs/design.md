@@ -1,6 +1,6 @@
 # PocketDex 设计说明
 
-本文记录 PocketDex v0.1.0 的结构、数据模型、接口与安全边界，供二次开发和排查问题参考。面向使用者的安装与部署步骤见 [README](../README.md)。
+本文记录 PocketDex v0.2.0 的结构、数据模型、接口与安全边界，供二次开发和排查问题参考。面向使用者的安装与部署步骤见 [README](../README.md)。
 
 ## 1. 目标与边界
 
@@ -8,11 +8,12 @@
 - **单进程、单用户**：一个 `python3 -m pocketdex serve` 进程同时托管 HTTP API、WebSocket 事件流和内置 PWA；没有中心数据库，状态保存在本地 JSON 文件。
 - **不启动 Agent**：只连接已有 app-server 的 Unix WebSocket，不拉起、不替换 Codex。
 - **移动优先**：前端是无构建的 ES Modules PWA，可直接添加到主屏幕；`/api` 之外的路径都回退到 `index.html`，路由由 hash 完成。
+- **Android 应用**：`android/` 提供原生 Android 壳（Java + WebView，Android 8.0+），自身不含前端业务代码，只提供原生配置页并承载服务器下发的 PWA（见第 10 节）。
 
 ## 2. 架构
 
 ```text
-┌─────────────────────────── 手机浏览器 / PWA ───────────────────────────┐
+┌────────────── 手机浏览器 / PWA / PocketDex for Android ──────────────┐
 │ index.html · app.js（路由） · pages/{pair,home,project,chat,settings}  │
 │ markdown.js · ws.js（自动重连） · push.js · theme.js · sw.js          │
 └───────────────────────────────┬───────────────────────────────────────┘
@@ -114,7 +115,7 @@ assets/        上传图片与缓存的本地图片
 连接 `GET /api/ws`，令牌可通过 `Authorization: Bearer`、`Sec-WebSocket-Protocol: pocketdex.v1, token.<token>` 或 `?token=` 传递。连接后服务端先发 `hello`：
 
 ```json
-{"type":"hello","app":"pocketdex","version":"0.1.0","protocol":1,"app_server_connected":true,"server_time":1730000000.0}
+{"type":"hello","app":"pocketdex","version":"0.2.0","protocol":1,"app_server_connected":true,"server_time":1730000000.0}
 ```
 
 客户端可发送 `{"type":"ping"}`，服务端回 `{"type":"pong","ts":…}`。其余为服务端推送事件，前端按 `type` 分发：
@@ -163,3 +164,31 @@ assets/        上传图片与缓存的本地图片
 - 单元与集成测试覆盖：配对与令牌、状态锁与原子写、归一化与资产签名、通知（Web Push/ntfy 返回值与过期订阅清理）、app-server 客户端、桥接（分页、发送、中断、审批、监控基线与去重）、Web API（鉴权、Origin、上传、配对限流、WS hello/ping、退出登录）。
 - `scripts/smoke.py` 对真实实例做端到端冒烟：只读检查（health/info/pair/me/projects/threads/turns 分页/目录浏览/WS hello+ping），可选 `--message` 创建真实廉价轮次并等待流式完成，`--interrupt-message` 验证中断，默认结束注销临时设备。
 - 本地（非 POSIX）运行时，依赖 `fcntl` 的少数用例会跳过，其余照常运行。
+
+## 10. Android 应用壳（v0.2.0）
+
+`android/` 是独立的 Gradle 工程（namespace / applicationId `xyz.tidez.pocketdex`，compileSdk 35、minSdk 26、versionCode 2，`versionName` 与 `pocketdex.VERSION` 保持一致），**不含任何前端业务代码**，只负责把服务器下发的 PWA 装进 WebView，并提供原生配置入口。
+
+| 组件 | 职责 |
+| --- | --- |
+| `SetupActivity` | 桌面启动入口，同时响应 `pocketdex://setup`、`pocketdex://pair` 深链与「更换服务器」。表单填写服务器地址（可省略 `http://`，`ServerConfig.normalizeBaseUrl` 规范化）与可选 8 位配对码，支持从剪贴板粘贴；点「连接服务器」后请求 `GET /api/health`（连接 6 秒 / 读取 8 秒超时）确认服务可达，保存地址与待用配对码后进入 `MainActivity`。已配置地址时从桌面启动会直接进入应用；深链 `pair?url=…&code=…` 预填并自动连接，`setup?url=…` 只预填地址。 |
+| `MainActivity` | 全屏 WebView 容器：开启 JavaScript / DOM Storage / Database，关闭文件与 content 访问，UA 追加 `PocketDexAndroid/<version>`；启动时加载 `baseUrl + "/"`，若存在一次性待用配对码则改为加载 `/#/pair?code=…`（读出即清除），由 PWA 配对页预填写入。同源导航留在 WebView，其他 http(s) 链接交给系统浏览器；主文档加载失败或 HTTP ≥ 400 时显示原生错误页（重试 / 更换服务器）；返回键在 `canGoBack()` 时走页面历史；实现 `onShowFileChooser`（强制 `image/*`，支持多选）供输入区选图；向页面注入 `window.PocketDexAndroid` JS Bridge。 |
+| `ServerConfig` | `SharedPreferences`（文件名 `pocketdex`）保存 `base_url`、一次性 `pending_pair_code`、`last_version`；提供 `normalizeBaseUrl` 与同源判断 `originOf`。设备令牌仍由 PWA 保存在 WebView 的 `localStorage` 中，原生层不读取、不保存令牌。 |
+
+JS Bridge（`window.PocketDexAndroid`，由 `web/js/pages/settings.js` 调用）：
+
+| 方法 | 说明 |
+| --- | --- |
+| `isAndroidApp()` | 恒为 `true`，供 PWA 判断运行在 Android 壳内。 |
+| `getVersion()` | 返回应用 `versionName`（如 `0.2.0`）。 |
+| `getServerUrl()` | 返回当前保存的服务器地址。 |
+| `openServerSettings()` | 以 `EXTRA_CHANGE` 打开原生配置页（设置页「更换服务器」），返回后重新加载起始页。 |
+| `reload()` | 重新加载当前页面。 |
+
+前端配合：
+
+- 设置页检测到 `window.PocketDexAndroid` 时显示「Android 应用」区段（`PocketDex for Android vX.Y.Z`）与「更换服务器」按钮；
+- 应用内无浏览器 PushManager，完成通知区段提示改用 ntfy，并隐藏浏览器通知订阅按钮；
+- 其余页面与移动浏览器共用同一套代码，因此服务端升级后应用内界面自动同步，无需重装 APK。
+
+安全与限制：应用只申请 `INTERNET` 与 `ACCESS_NETWORK_STATE` 权限，`allowBackup=false`；`usesCleartextTraffic=true` 用于 Tailscale / 局域网 / SSH 隧道等自托管明文场景（公网仍应使用 HTTPS）；WebView 关闭文件访问且 JS Bridge 只暴露版本、服务器地址、打开配置页与刷新，不暴露令牌或任意文件访问。图标与启动图由 `tools/make_android_icons.py` 生成（传统 48–192dp、自适应前景 108–432dp、启动图 512px）。

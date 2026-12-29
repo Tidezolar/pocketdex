@@ -11,12 +11,15 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-v0.1.0-2b2b2b">
+  <img alt="version" src="https://img.shields.io/badge/version-v0.2.0-2b2b2b">
   <img alt="python" src="https://img.shields.io/badge/python-3.11%2B-3776ab">
+  <img alt="android" src="https://img.shields.io/badge/android-8.0%2B-3ddc84">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-green">
 </p>
 
 PocketDex is a single-user, self-hosted PWA that runs on your Linux server and talks directly to the **Codex app-server** already running there. Projects, threads, streaming replies, history, images and notifications are presented in a mobile-first, native-Codex-like interface. Everyone deploys their own instance with their own server and Codex account: no shared backend, no shared workspace.
+
+A native Android shell, **PocketDex for Android** (`android/`), is included too: a native setup screen plus a WebView that hosts the UI served by your server.
 
 ---
 
@@ -34,6 +37,7 @@ PocketDex is a single-user, self-hosted PWA that runs on your Linux server and t
 - **Completion notifications**: Web Push (VAPID, no third-party service) and ntfy. On iOS, Web Push requires adding the PWA to the Home Screen first.
 - **Appearance & settings**: follow system / light / dark themes; server status, paired devices and notification settings live on one page.
 - **PWA**: install to the home screen; a Service Worker caches the app shell, and the UI reconnects automatically with a banner if the connection drops.
+- **Android app**: a native shell under `android/` (Android 8.0+, zero third-party dependencies): the first launch shows a native setup screen for the server URL and pairing code (the code may be left blank to pair inside the app); afterwards a WebView hosts the UI served by your server and later launches go straight into the app. Settings offers “更换服务器” (Change server) and `pocketdex://pair` / `pocketdex://setup` deep links work; since browser Web Push is unavailable inside the app, it points you to ntfy.
 
 ## Screenshots
 
@@ -46,6 +50,18 @@ PocketDex is a single-user, self-hosted PWA that runs on your Linux server and t
 | ![Dark chat](docs/screenshots/chat-dark.png) | ![New chat](docs/screenshots/new-chat.png) |
 
 > Screenshots show synthetic data from a demo instance, not a real conversation.
+
+Android app (captured on an Android 15 emulator; see “Android app” below):
+
+| Native setup screen | In-app pairing |
+| --- | --- |
+| ![Android setup](docs/screenshots/android-setup.png) | ![Android pair](docs/screenshots/android-pair.png) |
+
+| Settings · Android section | Chat (streamed reply) |
+| --- | --- |
+| ![Android settings](docs/screenshots/android-settings.png) | ![Android chat](docs/screenshots/android-chat.png) |
+
+> The one-time pairing code shown in the Android screenshots was used for testing only and has expired.
 
 ## Quick start
 
@@ -83,6 +99,32 @@ The service binds `127.0.0.1:8790` by default and is never exposed to the public
 | **SSH tunnel (temporary)** | `ssh -N -L 8790:127.0.0.1:8790 <server>` and open `http://127.0.0.1:8790` on your computer. |
 
 > Tailscale or an SSH tunnel is recommended for phones; if you expose it publicly, always put HTTPS in front. On iOS, Web Push only works over HTTPS after adding the PWA to the Home Screen.
+
+## Android app
+
+Besides installing the PWA to your home screen, you can install the native Android app **PocketDex for Android** (`xyz.tidez.pocketdex`, Android 8.0+). The app only provides a native setup screen (server URL + pairing code) and a WebView hosting the UI served by your server; the chat UI is the same PWA code, so it updates with the server without reinstalling the APK.
+
+1. Download the APK from [Releases](https://github.com/Tidezolar/pocketdex/releases) (`PocketDex-0.2.0.apk`) and install it (allow installing from unknown sources on first install).
+2. Create a one-time pairing code on the server: `python3 -m pocketdex pair` (valid for 10 minutes).
+3. Open **PocketDex**, enter the **server URL** (e.g. `http://100.x.y.z:8790`, `https://dex.example.com`; `http://` may be omitted) and the **pairing code** (optional — leave it blank to enter it on the in-app pair page), then tap “连接服务器” (Connect). The “粘贴” (Paste) button fills the URL from the clipboard.
+4. The app probes `GET /api/health` to confirm the server is reachable, then enters the app: if a pairing code was given it is pre-filled on the in-app pair page with the default device name “Android 手机” (editable); tap “配对并连接” (Pair & connect) to reach the home screen. Later launches go straight into the app; to switch servers use *Settings → Android 应用 → 更换服务器* (pre-filled with the current address).
+
+> - The app only requests `INTERNET` and `ACCESS_NETWORK_STATE` and allows cleartext `http://` (for Tailscale / LAN / SSH tunnels); use HTTPS when exposed publicly.
+> - Browser Web Push is unavailable inside the app; configure **ntfy** under *Settings → 完成通知* (with the ntfy app) for lock-screen alerts.
+> - The WebView handles file choosers, so image attachments work from the composer; the Back button follows page history first (chat → home) and exits only from the home screen; if the server is unreachable a native error screen offers Retry or Change server.
+> - For temporary USB debugging: `adb reverse tcp:8790 tcp:8790` and use `http://127.0.0.1:8790` as the server URL.
+> - Deep links (`adb shell am start -a android.intent.action.VIEW -d "<link>"`):
+>   - `pocketdex://pair?url=http://127.0.0.1:8790&code=<pair-code>` pre-fills the URL and code and connects automatically;
+>   - `pocketdex://setup?url=http://127.0.0.1:8790` opens the setup screen pre-filled with the URL.
+
+**Build it yourself** (JDK 17+, Android SDK Platform 35 + Build-Tools 35.0.0, no Android Studio needed):
+
+```bash
+cd android
+./gradlew assembleDebug     # output: app/build/outputs/apk/debug/app-debug.apk
+```
+
+The app is plain Java on the Android Framework with no third-party dependencies; icons and splash art are generated by `python3 tools/make_android_icons.py`. See [android/README.md](android/README.md) for release signing, the JS bridge and the project layout.
 
 ## Configuration
 
@@ -142,7 +184,7 @@ PocketDex core service (Python / aiohttp, single user)
         ├─ notifications: Web Push (VAPID) + ntfy
         └─ bundled PWA (no build step, native ES modules + Service Worker)
         ↕  HTTPS / WebSocket
-phone browser / installed PWA
+phone browser / installed PWA / Android app (WebView)
 ```
 
 See [docs/design.md](docs/design.md) (Chinese) for the data model, API list, event formats, deployment and testing details.
@@ -160,6 +202,10 @@ python3 scripts/smoke.py --code <pair-code> --message "..." --interrupt-message 
 
 # Regenerate icons (needs Pillow and rsvg-convert)
 python3 tools/make_icons.py
+python3 tools/make_android_icons.py   # Android launcher icon and splash icon
+
+# Build the Android app (JDK 17+ and Android SDK 35; output under android/app/build/outputs/apk/)
+cd android && ./gradlew assembleDebug
 ```
 
 Layout:
@@ -167,18 +213,20 @@ Layout:
 ```text
 pocketdex/            backend (config / store / auth / app_server / normalize / assets / bridge / notifications / web / cli)
 web/                  PWA frontend (index.html, css, js pages/components, vendor, icons, manifest, sw.js)
+android/              Android app (native Java WebView shell + setup screen, Gradle project)
 tests/                tests plus Fake app-server / Fake Codex
 scripts/              install.sh (systemd installer), smoke.py (end-to-end smoke)
 contrib/              pocketdex.service template
 assets/               project logo (README hero)
 docs/                 design notes and UI screenshots
-tools/                icon generator
+tools/                icon generators (PWA and Android)
 ```
 
 ## Versions
 
 | Version | Changes |
 | --- | --- |
+| v0.2.0 | Added PocketDex for Android: native setup screen (server URL + pairing code, verifies the server is reachable before continuing), WebView hosting the server-delivered PWA, an Android section in Settings with “Change server”, `pocketdex://pair` / `pocketdex://setup` deep links, file chooser and Back-button handling, in-app guidance to use ntfy; adaptive launcher icon and splash icon; plain Android Framework with no third-party dependencies. |
 | v0.1.0 | Initial release: single-user pairing and device management; project and thread lists; streaming replies, history paging, interrupt and steer; Markdown / GFM tables / code blocks / images; image upload and signed local-image URLs; command approvals; Web Push and ntfy notifications; light/dark themes; PWA app shell with offline cache and auto-reconnect; systemd installer and end-to-end smoke script. |
 
 ## Roadmap
@@ -186,7 +234,7 @@ tools/                icon generator
 - Resend, copy whole reply, conversation search and filters.
 - Do-not-disturb windows and per-event notification toggles.
 - Optional extra entry points such as a QQ adapter (the core no longer depends on QQ).
-- Optional native shell with system-level push.
+- System-level push and share targets for the Android app.
 
 ## License
 

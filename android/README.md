@@ -1,0 +1,94 @@
+# PocketDex for Android
+
+PocketDex 的原生 Android 应用壳：首次启动是原生配置页（服务器地址 + 可选的一次性配对码），之后由 WebView 加载服务器下发的 PocketDex 界面，再次启动直接进入应用。界面与 PWA 同源，服务器升级后应用内自动同步；原生层只负责配置、启动与少量桥接。
+
+- 包名：`xyz.tidez.pocketdex`
+- 版本：与仓库根目录 `pocketdex/__init__.py` 的 `VERSION` 保持一致（当前 0.2.0，versionCode 2）
+- 系统要求：Android 8.0+（minSdk 26），targetSdk / compileSdk 35
+- 权限：仅 `INTERNET`、`ACCESS_NETWORK_STATE`
+- 依赖：无第三方库（纯 Android Framework Java）
+
+## 使用
+
+1. 在服务器上生成一次性配对码：`python3 -m pocketdex pair`（默认 10 分钟内有效）。
+2. 首次打开应用，在原生配置页填写**服务器地址**（如 `http://100.x.y.z:8790`、`https://dex.example.com`，可省略 `http://`；右上角「粘贴」可取剪贴板）和**配对码**（可留空，进入应用后在配对页输入）。
+3. 点「连接服务器」，应用请求 `GET /api/health` 验证服务器可达后进入应用；已填配对码时会自动打开应用内配对页并预填，默认设备名「Android 手机」，点「配对并连接」进入首页。
+4. 之后打开应用直接进入主界面；在「设置 → Android 应用」可查看版本，或点「更换服务器」回到原生配置页（已预填当前地址）。
+
+说明：
+
+- 应用允许明文 `http://`，方便配合 Tailscale / 局域网 / SSH 隧道使用；公网访问请使用 HTTPS。
+- 应用内不能使用浏览器 Web Push，设置页会提示改用 ntfy 推送（需另装 ntfy App）。
+- WebView 已适配文件选择器，输入区可直接选图上传；返回键优先走页面历史（对话 → 首页），在首页再按返回退出；服务器不可达时显示原生错误页，可重试或更换服务器。
+- 深链：`pocketdex://setup?url=…` 打开配置页并预填地址；`pocketdex://pair?url=…&code=…` 预填地址和配对码并自动连接。
+
+## 工程结构
+
+```text
+android/
+├── settings.gradle / build.gradle / gradle.properties
+├── gradlew / gradlew.bat / gradle/wrapper/        Gradle Wrapper（8.11.1）
+└── app/
+    ├── build.gradle                               Android 应用模块（AGP 8.9.1）
+    └── src/main/
+        ├── AndroidManifest.xml
+        ├── java/xyz/tidez/pocketdex/
+        │   ├── ServerConfig.java                  SharedPreferences 保存服务器地址
+        │   ├── SetupActivity.java                 原生配置页（桌面入口 + 深链入口）
+        │   └── MainActivity.java                  WebView 容器 + JS Bridge（PocketDexAndroid）
+        └── res/
+            ├── layout/                            原生配置页与 WebView 布局
+            ├── drawable/ · drawable-nodpi/        按钮/卡片背景、启动图
+            ├── mipmap-*/ · mipmap-anydpi-v26/     启动图标（传统 + 自适应）
+            └── values*/ · values-night/ · values-v31/  颜色、字符串、主题（含深色与 Android 12+ 启动屏）
+```
+
+## 构建
+
+要求 JDK 17+ 与 Android SDK（Platform 35、Build-Tools 35.0.0），无需 Android Studio：
+
+```bash
+cd android
+./gradlew assembleDebug     # 产物：app/build/outputs/apk/debug/app-debug.apk
+```
+
+`android/local.properties`（`sdk.dir=...`）指向本机 SDK，已在 `.gitignore` 中，不要提交。
+
+图标与启动图由根目录脚本生成（依赖 Pillow）：
+
+```bash
+python3 tools/make_android_icons.py
+```
+
+会重写 `res/mipmap-*` 下的启动图标和 `res/drawable-nodpi/splash_icon.png`。
+
+### Release 签名
+
+仓库默认不配置签名：`./gradlew assembleRelease` 产出未签名的 `app/build/outputs/apk/release/app-release-unsigned.apk`。自用可直接安装 debug 包，或以自建 keystore 用 `apksigner` 签名（keystore 与密码不要提交）：
+
+```bash
+keytool -genkeypair -keystore ~/.android/pocketdex-release.jks \
+  -alias pocketdex -keyalg RSA -keysize 2048 -validity 10000
+cd android && ./gradlew assembleRelease
+"$ANDROID_HOME/build-tools/35.0.0/apksigner" sign \
+  --ks ~/.android/pocketdex-release.jks --ks-key-alias pocketdex \
+  --out PocketDex-0.2.0.apk app/build/outputs/apk/release/app-release-unsigned.apk
+```
+
+## JS Bridge
+
+`MainActivity` 通过 `addJavascriptInterface` 注入 `window.PocketDexAndroid`：
+
+| 方法 | 说明 |
+| --- | --- |
+| `isAndroidApp()` | 恒为 `true` |
+| `getVersion()` | 应用 `versionName`（如 `0.2.0`） |
+| `getServerUrl()` | 当前服务器地址 |
+| `openServerSettings()` | 打开原生配置页（更换服务器） |
+| `reload()` | 重新加载当前页面 |
+
+PWA 设置页检测到该对象时会显示「Android 应用」区段；其他页面与移动浏览器共用同一套代码。
+
+## 许可
+
+[MIT](../LICENSE)

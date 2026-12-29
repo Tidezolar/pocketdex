@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Mirrors the dark palette of web/css/app.css. -->
+    <color name="bg">#0b0c0e</color>
+    <color name="surface">#15181d</color>
+    <color name="input_bg">#13161a</color>
+    <color name="border">#262c35</color>
+    <color name="text">#e9edf3</color>
+    <color name="text2">#a9b3c1</color>
+    <color name="text3">#77828f</color>
+    <color name="accent">#f2f5f8</color>
+    <color name="accent_ink">#0b0c0e</color>
+    <color name="red">#ff6b6b</color>
+    <color name="ripple">#33ffffff</color>
+    <color name="ic_launcher_bg">#0e1013</color>
+</resources>

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Mirrors the light palette of web/css/app.css so the native shell blends with the PWA. -->
+    <color name="bg">#f5f6f8</color>
+    <color name="surface">#ffffff</color>
+    <color name="input_bg">#ffffff</color>
+    <color name="border">#e2e6ec</color>
+    <color name="text">#14181e</color>
+    <color name="text2">#4c5663</color>
+    <color name="text3">#7f8a97</color>
+    <color name="accent">#161a20</color>
+    <color name="accent_ink">#ffffff</color>
+    <color name="red">#dc3d43</color>
+    <color name="ripple">#1f000000</color>
+    <color name="ic_launcher_bg">#0e1013</color>
+</resources>

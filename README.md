@@ -11,12 +11,15 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-v0.1.0-2b2b2b">
+  <img alt="version" src="https://img.shields.io/badge/version-v0.2.0-2b2b2b">
   <img alt="python" src="https://img.shields.io/badge/python-3.11%2B-3776ab">
+  <img alt="android" src="https://img.shields.io/badge/android-8.0%2B-3ddc84">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-green">
 </p>
 
 PocketDex 是一个单用户、自托管的 Web 应用（PWA）：服务跑在你的 Linux 服务器上，直接连接本机已有的 **Codex app-server**，把项目、对话线程、流式输出、历史记录、图片和通知搬进手机浏览器。每个人部署自己的实例、使用自己的服务器和 Codex 账号，不依赖公共后端，也没有共享工作区。
+
+同时提供原生 Android 应用 **PocketDex for Android**（`android/`）：原生配置页 + WebView 承载服务器下发的界面，开箱即用，也能随服务器一并升级。
 
 ---
 
@@ -34,6 +37,7 @@ PocketDex 是一个单用户、自托管的 Web 应用（PWA）：服务跑在�
 - **完成通知**：Web Push（VAPID，无第三方服务）与 ntfy 双通道；iOS 需先把 PWA 添加到主屏幕才能收到 Web Push。
 - **外观与设置**：跟随系统 / 浅色 / 深色主题；服务器状态、已配对设备、通知设置集中在一个页面。
 - **PWA**：可添加到主屏幕，Service Worker 缓存应用外壳（离线打开界面）；断线自动重连并在顶部提示。
+- **Android 应用**：`android/` 下的原生 Android 壳（Android 8.0+，无第三方依赖）：首次启动在原生配置页填写服务器地址与配对码（可留空稍后在应用内配对），之后由 WebView 加载服务器下发的界面，再次启动直接进入应用；设置页提供「更换服务器」，支持 `pocketdex://pair` / `pocketdex://setup` 深链；应用内无法用浏览器 Web Push，引导改用 ntfy 推送。
 
 ## 界面
 
@@ -46,6 +50,18 @@ PocketDex 是一个单用户、自托管的 Web 应用（PWA）：服务跑在�
 | ![深色对话](docs/screenshots/chat-dark.png) | ![新建对话](docs/screenshots/new-chat.png) |
 
 > 截图为演示实例中的合成数据，不代表真实对话。
+
+Android 应用（Android 15 模拟器实测，见下文「Android 应用」）：
+
+| 原生配置页 | 应用内配对 |
+| --- | --- |
+| ![Android 配置页](docs/screenshots/android-setup.png) | ![Android 配对](docs/screenshots/android-pair.png) |
+
+| 设置 · Android 应用区段 | 对话（流式回复） |
+| --- | --- |
+| ![Android 设置](docs/screenshots/android-settings.png) | ![Android 对话](docs/screenshots/android-chat.png) |
+
+> Android 截图中的一次性配对码仅用于测试，已失效。
 
 ## 快速开始
 
@@ -83,6 +99,32 @@ python3 -m pocketdex pair
 | **SSH 隧道（临时）** | `ssh -N -L 8790:127.0.0.1:8790 <server>`，随后在电脑浏览器打开 `http://127.0.0.1:8790`。 |
 
 > 手机访问推荐 Tailscale 或 SSH 隧道；公网暴露时务必套上 HTTPS。Web Push 在 iOS 上要求站点为 HTTPS 且把应用**添加到主屏幕**后才会收到推送。
+
+## Android 应用
+
+除了把 PWA 添加到主屏幕，也可以安装原生 Android 应用 **PocketDex for Android**（包名 `xyz.tidez.pocketdex`，Android 8.0+）。应用只做两件事：提供原生配置页（服务器地址 + 配对码），并用 WebView 承载服务器下发的界面；对话界面与 PWA 同源，服务器升级后应用内界面自动同步，无需重新安装 APK。
+
+1. 在 [Releases](https://github.com/Tidezolar/pocketdex/releases) 下载 APK（`PocketDex-0.2.0.apk`）并安装；首次安装需允许「安装未知来源应用」。
+2. 在服务器上生成一次性配对码：`python3 -m pocketdex pair`（10 分钟内有效）。
+3. 打开 **PocketDex**，填写**服务器地址**（如 `http://100.x.y.z:8790`、`https://dex.example.com`，可省略 `http://`），**配对码**可填可不填（留空则进入应用后在配对页输入），点「连接服务器」；右上角「粘贴」可从剪贴板填入地址。
+4. 应用请求 `GET /api/health` 确认服务器可达后进入应用：已填配对码时自动预填到应用内配对页，默认设备名「Android 手机」（可修改），点「配对并连接」进入首页。之后再次打开应用会直接进入主界面；需要换服务器时，在「设置 → Android 应用 → 更换服务器」回到原生配置页（已预填当前地址）。
+
+> - 应用只申请 `INTERNET` 与 `ACCESS_NETWORK_STATE` 权限，允许明文 `http://`（适合 Tailscale / 局域网 / SSH 隧道）；公网访问请用 HTTPS。
+> - 应用内不能使用浏览器 Web Push；锁屏通知请在「设置 → 完成通知」配置 **ntfy**，并安装 ntfy App。
+> - WebView 已适配文件选择器（选图上传），输入区可直接选图；返回键优先走页面历史（对话 → 首页），在首页再按返回退出；服务器不可达时显示原生错误页，可「重试」或「更换服务器」。
+> - USB 调试临时连接：`adb reverse tcp:8790 tcp:8790`，服务器地址填 `http://127.0.0.1:8790`。
+> - 深链（`adb shell am start -a android.intent.action.VIEW -d "<链接>"`）：
+>   - `pocketdex://pair?url=http://127.0.0.1:8790&code=<配对码>` 预填地址和配对码并自动连接；
+>   - `pocketdex://setup?url=http://127.0.0.1:8790` 打开配置页并预填地址。
+
+**自行构建**（JDK 17+，Android SDK Platform 35 + Build-Tools 35.0.0，无需 Android Studio）：
+
+```bash
+cd android
+./gradlew assembleDebug     # 产物：app/build/outputs/apk/debug/app-debug.apk
+```
+
+应用纯 Java + Android Framework，无第三方依赖；图标与启动图由 `python3 tools/make_android_icons.py` 生成。签名发布、JS Bridge 与工程结构见 [android/README.md](android/README.md)。
 
 ## 配置
 
@@ -142,7 +184,7 @@ PocketDex 核心服务（Python / aiohttp，单用户）
         ├─ 通知：Web Push（VAPID）+ ntfy
         └─ 内置 PWA（无构建、原生 ES Modules + Service Worker）
         ↕  HTTPS / WebSocket
-手机浏览器 / 添加到主屏幕的 PWA
+手机浏览器 / 添加到主屏幕的 PWA / Android 应用（WebView）
 ```
 
 更多设计细节（数据模型、接口清单、事件格式、部署与测试）见 [docs/design.md](docs/design.md)。
@@ -160,6 +202,10 @@ python3 scripts/smoke.py --code <配对码> --message "..." --interrupt-message 
 
 # 重新生成图标（需要 Pillow 与 rsvg-convert）
 python3 tools/make_icons.py
+python3 tools/make_android_icons.py   # Android 启动图标与启动图
+
+# 构建 Android 应用（JDK 17+ 与 Android SDK 35，产物在 android/app/build/outputs/apk/）
+cd android && ./gradlew assembleDebug
 ```
 
 项目结构：
@@ -167,18 +213,20 @@ python3 tools/make_icons.py
 ```text
 pocketdex/            后端（config / store / auth / app_server / normalize / assets / bridge / notifications / web / cli）
 web/                  PWA 前端（index.html、css、js 页面与组件、vendor、icons、manifest、sw.js）
+android/              Android 应用（原生 Java WebView 壳 + 原生配置页，Gradle 工程）
 tests/                测试与 Fake app-server / Fake Codex
 scripts/              install.sh（systemd 安装脚本）、smoke.py（端到端冒烟）
 contrib/              pocketdex.service 模板
 assets/               项目标志（README 首图）
 docs/                 设计文档与界面截图
-tools/                图标生成脚本
+tools/                图标生成脚本（PWA 与 Android）
 ```
 
 ## 版本
 
 | 版本 | 更新内容 |
 | --- | --- |
+| v0.2.0 | 新增 Android 应用 PocketDex for Android：原生配置页（服务器地址 + 配对码，先验证服务器可达再跳转）、WebView 承载服务器下发的 PWA、设置页「Android 应用」区段与「更换服务器」、`pocketdex://pair` / `pocketdex://setup` 深链、文件选择器与返回键适配、应用内引导使用 ntfy 推送；自适应启动图标与启动图；纯 Android Framework 实现，无第三方依赖。 |
 | v0.1.0 | 初始发布：单用户配对与设备管理；项目与对话列表；对话流式输出、历史分页、中断与补充要求；Markdown / GFM 表格 / 代码块 / 图片渲染；图片上传与本地图片签名 URL；命令审批；Web Push 与 ntfy 通知；明暗主题；PWA 离线外壳与断线重连；systemd 用户服务安装脚本与端到端冒烟脚本。 |
 
 ## 后续计划
@@ -186,7 +234,7 @@ tools/                图标生成脚本
 - 重新发送、复制整条回复、会话搜索与筛选。
 - 通知免打扰、按事件类型开关。
 - 可选的 QQ 适配器等额外入口（核心不再依赖 QQ）。
-- 可选的原生应用壳与系统级推送。
+- Android 应用的系统级推送与分享入口。
 
 ## 许可证
 

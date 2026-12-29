@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 import aiohttp
 from aiohttp import FormData, WSMsgType, WSServerHandshakeError, web
 
+from pocketdex import VERSION
 from pocketdex.app_server import AppServerClient
 from pocketdex.assets import AssetStore
 from pocketdex.auth import AuthManager, create_pair_code
@@ -203,7 +204,7 @@ class WebApiTests(unittest.IsolatedAsyncioTestCase):
             paired = await response.json()
         self.assertTrue(paired["token"].startswith("pd_"))
         self.assertEqual(paired["device"]["name"], "iPhone 16")
-        self.assertEqual(paired["server"]["version"], "0.1.0")
+        self.assertEqual(paired["server"]["version"], VERSION)
         token = paired["token"]
         device_id = paired["device"]["id"]
 
@@ -219,7 +220,7 @@ class WebApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(me["device"]["id"], device_id)
         self.assertEqual(me["device"]["name"], "iPhone 16")
         self.assertTrue(me["app_server"]["connected"])
-        self.assertEqual(me["server"]["version"], "0.1.0")
+        self.assertEqual(me["server"]["version"], VERSION)
         self.assertEqual(me["notifications"]["public_url"], "https://pdex.example.com")
         self.assertTrue(me["notifications"]["webpush"]["supported"])
         self.assertFalse(me["notifications"]["ntfy"]["enabled"])

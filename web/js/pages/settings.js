@@ -23,6 +23,21 @@ export function SettingsPage({ root, params, ctx }) {
           <div class="card" id="server-card"><div class="list-loading"><span class="spinner"></span>读取中…</div></div>
         </section>
 
+        <section class="settings-section" id="android-section" hidden>
+          <div class="section-head"><span class="section-title">${icon('phone', 16)} Android 应用</span></div>
+          <div class="card">
+            <div class="setting-row">
+              <div class="setting-main">
+                <div class="setting-title">PocketDex for Android <span id="android-version"></span></div>
+                <div class="setting-desc">当前运行在 Android 应用壳中，可更换要连接的服务器地址。</div>
+              </div>
+            </div>
+            <div class="setting-actions">
+              <button class="btn btn-ghost btn-sm" id="android-server-btn" type="button">更换服务器</button>
+            </div>
+          </div>
+        </section>
+
         <section class="settings-section">
           <div class="section-head"><span class="section-title">${icon('lock', 16)} 已配对设备</span></div>
           <div class="card" id="devices-card"><div class="list-loading"><span class="spinner"></span>读取中…</div></div>
@@ -88,6 +103,19 @@ export function SettingsPage({ root, params, ctx }) {
   let destroyed = false;
   let pushSubscription = null;
   let meData = null;
+
+  // -- Android app shell (window.PocketDexAndroid injected by MainActivity) ----
+  const androidBridge = window.PocketDexAndroid || null;
+  if (androidBridge) {
+    $('#android-section').hidden = false;
+    try {
+      const appVersion = typeof androidBridge.getVersion === 'function' ? androidBridge.getVersion() : '';
+      if (appVersion) $('#android-version').textContent = `v${appVersion}`;
+    } catch { /* ignore */ }
+    $('#android-server-btn').addEventListener('click', () => {
+      try { androidBridge.openServerSettings(); } catch { toast('无法打开服务器设置', 'error'); }
+    });
+  }
 
   // -- theme -----------------------------------------------------------
   function paintThemeSegment() {
@@ -190,6 +218,11 @@ export function SettingsPage({ root, params, ctx }) {
     const webpushInfo = (meData && meData.notifications && meData.notifications.webpush) || {};
     pushSubscription = await currentPushSubscription();
     if (destroyed) return;
+    if (androidBridge) {
+      desc.textContent = 'Android 应用内不支持浏览器 Web Push，请使用下方的 ntfy 推送配合 ntfy App 接收锁屏通知。';
+      enableBtn.hidden = true; disableBtn.hidden = true;
+      return;
+    }
     if (!serverSupported) {
       desc.textContent = '服务器未安装 cryptography，Web Push 不可用。';
       enableBtn.hidden = true; disableBtn.hidden = true;

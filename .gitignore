@@ -12,3 +12,10 @@ venv/
 .DS_Store
 *.log
 state/
+
+# Android / Gradle
+.gradle/
+local.properties
+*.iml
+*.jks
+*.keystore
