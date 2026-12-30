@@ -6,6 +6,8 @@ Everything the phone API needs is expressed here on top of an
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
+import json
 import logging
 import mimetypes
 import os
@@ -36,6 +38,18 @@ MAX_SKILLS_PER_MESSAGE = 4
 MAX_SEARCH_RESULTS = 30
 MAX_SKILLS_CACHE = 120.0
 MAX_MODELS_CACHE = 300.0
+ACCOUNT_CACHE = 30.0
+ACCOUNT_SESSION_CACHE = 60.0
+ACCOUNT_LIVE_TIMEOUT = 4.0
+MAX_RATE_BUCKETS = 4
+SESSION_TAIL_BYTES = 2 * 1024 * 1024
+MAX_SESSION_FILES = 8
+PLAN_LABELS = {
+    "free": "Free", "go": "Go", "plus": "Plus", "pro": "Pro", "prolite": "Pro Lite",
+    "promax": "Pro Max", "team": "Team", "business": "Business", "enterprise": "Enterprise",
+    "edu": "Edu", "edu_plus": "Edu Plus", "edu_pro": "Edu Pro", "sci": "Sci",
+    "sci_plus": "Sci Plus", "unknown": "Codex",
+}
 CATALOG_TTL = 1.5
 MAX_RECENT_THREADS = 10
 MODEL_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,100}$")
@@ -124,6 +138,200 @@ def validate_thread_id(tid) -> str:
     return tid
 
 
+def _mapping_value(raw: dict, *keys):
+    for key in keys:
+        if key in raw and raw[key] is not None:
+            return raw[key]
+    return None
+
+
+def _number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if value != value or value in (float("inf"), float("-inf")):
+        return None
+    return value
+
+
+def _rate_window(raw) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    used = _number(_mapping_value(raw, "usedPercent", "used_percent"))
+    if used is None:
+        return None
+    used = max(0.0, min(100.0, float(used)))
+    used = int(used) if used.is_integer() else round(used, 1)
+    minutes = _number(_mapping_value(raw, "windowDurationMins", "window_minutes"))
+    minutes = int(minutes) if minutes is not None and minutes > 0 else None
+    resets = _number(_mapping_value(raw, "resetsAt", "resets_at"))
+    resets = int(resets) if resets is not None and resets > 0 else None
+    return {"used_percent": used, "window_minutes": minutes, "resets_at": resets}
+
+
+def _rate_credits(raw) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    has_credits = bool(_mapping_value(raw, "hasCredits", "has_credits") or False)
+    unlimited = bool(raw.get("unlimited") or False)
+    balance = raw.get("balance")
+    balance = str(balance)[:40] if balance is not None else None
+    return {"has_credits": has_credits, "unlimited": unlimited, "balance": balance}
+
+
+def _rate_snapshot(raw, fallback_id: str | None = None) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    primary = _rate_window(raw.get("primary"))
+    secondary = _rate_window(raw.get("secondary"))
+    credits = _rate_credits(raw.get("credits"))
+    if primary is None and secondary is None and credits is None:
+        return None
+    limit_id = _mapping_value(raw, "limitId", "limit_id") or fallback_id
+    limit_name = _mapping_value(raw, "limitName", "limit_name")
+    plan_type = _mapping_value(raw, "planType", "plan_type")
+    reached = _mapping_value(raw, "rateLimitReachedType", "rate_limit_reached_type")
+    return {
+        "limit_id": str(limit_id)[:80] if limit_id else None,
+        "limit_name": str(limit_name)[:120] if limit_name else None,
+        "plan_type": str(plan_type).lower()[:40] if plan_type else None,
+        "primary": primary,
+        "secondary": secondary,
+        "credits": credits,
+        "rate_limit_reached_type": str(reached)[:80] if reached else None,
+    }
+
+
+def _plan_label(plan_type: str | None) -> str | None:
+    if not plan_type:
+        return None
+    key = str(plan_type).strip().lower()
+    if key in PLAN_LABELS:
+        return PLAN_LABELS[key]
+    return key[:1].upper() + key[1:]
+
+
+def _reset_credits(raw) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    count = _number(_mapping_value(raw, "availableCount", "available_count"))
+    if count is None or count < 0:
+        return None
+    return {"available_count": int(count)}
+
+
+def _parse_live_rate_limits(result) -> tuple[list[dict], str | None, dict | None, bool | None]:
+    if not isinstance(result, dict):
+        return [], None, None, None
+    buckets: list[dict] = []
+    by_id = result.get("rateLimitsByLimitId")
+    if isinstance(by_id, dict):
+        for key, raw in by_id.items():
+            snapshot = _rate_snapshot(raw, str(key))
+            if snapshot is not None:
+                buckets.append(snapshot)
+    if not buckets:
+        snapshot = _rate_snapshot(result.get("rateLimits"))
+        if snapshot is not None:
+            buckets.append(snapshot)
+    # Keep insertion order for other buckets, but put the primary codex bucket first.
+    buckets.sort(key=lambda bucket: 0 if bucket.get("limit_id") == "codex" else 1)
+    buckets = buckets[:MAX_RATE_BUCKETS]
+    plan_type = next((bucket.get("plan_type") for bucket in buckets if bucket.get("plan_type")), None)
+    if plan_type is None:
+        raw_plan = _mapping_value(result, "planType", "plan_type")
+        plan_type = str(raw_plan).lower()[:40] if raw_plan else None
+    ordinary = result.get("ordinaryUsageAllowed")
+    if not isinstance(ordinary, bool):
+        ordinary = None
+    return buckets, plan_type, _reset_credits(result.get("rateLimitResetCredits")), ordinary
+
+
+def _parse_utc_timestamp(value) -> float | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        return parsed.timestamp()
+    except ValueError:
+        return None
+
+
+def _read_session_rate_snapshot(root: Path) -> dict | None:
+    """Read the newest rate-limit snapshot stored in local Codex rollout logs.
+
+    This is a bounded fallback for environments where the app-server cannot
+    reach the usage endpoint (for example a temporarily broken outbound proxy).
+    """
+    root = Path(root)
+    try:
+        if not root.is_dir():
+            return None
+        years = sorted(
+            [entry for entry in root.iterdir() if entry.is_dir() and entry.name.isdigit()],
+            key=lambda entry: entry.name, reverse=True,
+        )[:2]
+        candidates: list[tuple[float, Path]] = []
+        for year in years:
+            months = sorted(
+                [entry for entry in year.iterdir() if entry.is_dir() and entry.name.isdigit()],
+                key=lambda entry: entry.name, reverse=True,
+            )[:2]
+            for month in months:
+                days = sorted(
+                    [entry for entry in month.iterdir() if entry.is_dir() and entry.name.isdigit()],
+                    key=lambda entry: entry.name, reverse=True,
+                )[:4]
+                for day in days:
+                    daily: list[tuple[float, Path]] = []
+                    for entry in day.iterdir():
+                        if not entry.is_file() or entry.suffix != ".jsonl":
+                            continue
+                        try:
+                            daily.append((entry.stat().st_mtime, entry))
+                        except OSError:
+                            continue
+                    daily.sort(key=lambda item: item[0], reverse=True)
+                    candidates.extend(daily[:3])
+                    if len(candidates) >= MAX_SESSION_FILES:
+                        break
+                if len(candidates) >= MAX_SESSION_FILES:
+                    break
+            if len(candidates) >= MAX_SESSION_FILES:
+                break
+    except OSError:
+        return None
+    for mtime, path in candidates[:MAX_SESSION_FILES]:
+        try:
+            with path.open("rb") as stream:
+                size = os.fstat(stream.fileno()).st_size
+                stream.seek(max(0, size - SESSION_TAIL_BYTES))
+                data = stream.read().decode("utf-8", errors="replace")
+        except OSError:
+            continue
+        for line in reversed(data.splitlines()):
+            if "rate_limits" not in line:
+                continue
+            try:
+                obj = json.loads(line)
+            except (ValueError, TypeError):
+                continue
+            if not isinstance(obj, dict):
+                continue
+            payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else {}
+            raw = payload.get("rate_limits")
+            if not isinstance(raw, dict):
+                info = payload.get("info") if isinstance(payload.get("info"), dict) else {}
+                raw = info.get("rate_limits")
+            if not isinstance(raw, dict):
+                continue
+            snapshot = _rate_snapshot(raw, raw.get("limit_id") or "codex")
+            if snapshot is None:
+                continue
+            updated_at = _parse_utc_timestamp(obj.get("timestamp")) or mtime
+            return {"bucket": snapshot, "updated_at": updated_at, "path": str(path)}
+    return None
+
+
 class Bridge:
     def __init__(
         self,
@@ -152,6 +360,9 @@ class Bridge:
         self._notified_memory: set[str] = set()
         self._skills_cache: dict[str, tuple[float, dict]] = {}
         self._models_cache: tuple[float, dict] | None = None
+        self._account_cache: tuple[float, dict, float] | None = None
+        self._account_lock = asyncio.Lock()
+        self._sessions_dir = Path.home() / ".codex" / "sessions"
         self._catalog_cache: tuple[float, list[dict]] | None = None
         self._catalog_lock = asyncio.Lock()
         self._started_at = time.time()
@@ -380,6 +591,9 @@ class Bridge:
                     future.set_result("cancel")
         elif method in ("skills/changed", "skills/changed/notification"):
             self._skills_cache.clear()
+        elif method in ("account/rateLimits/updated", "account/updated"):
+            self._account_cache = None
+            self._publish({"type": "account.updated"})
 
     # -- approvals -------------------------------------------------------
     def on_app_request(self, request_id, method: str, params: dict):
@@ -836,6 +1050,122 @@ class Bridge:
         payload = {"models": models, "default": default}
         self._models_cache = (now, payload)
         return {**payload, "cached": False}
+
+    async def _fetch_account_identity(self) -> dict:
+        try:
+            result = await self._call("account/read", {"refreshToken": False}, timeout=ACCOUNT_LIVE_TIMEOUT)
+        except Exception:  # noqa: BLE001 - optional metadata only
+            return {}
+        account = result.get("account") if isinstance(result, dict) and isinstance(result.get("account"), dict) else {}
+        plan_type = account.get("planType") or account.get("plan_type")
+        return {
+            "account_type": str(account.get("type") or "")[:40] or None,
+            "plan_type": str(plan_type).lower()[:40] if plan_type else None,
+        }
+
+    def _account_payload(
+        self,
+        *,
+        buckets: list[dict] | None = None,
+        plan_type: str | None = None,
+        account_type: str | None = None,
+        reset_credits: dict | None = None,
+        ordinary_usage_allowed: bool | None = None,
+        source: str | None = None,
+        updated_at: float | None = None,
+        stale: bool = False,
+        warning: str | None = None,
+        error: str | None = None,
+        error_code: str | None = None,
+    ) -> dict:
+        buckets = [bucket for bucket in (buckets or []) if isinstance(bucket, dict)][:MAX_RATE_BUCKETS]
+        available = bool(buckets)
+        return {
+            "available": available,
+            "plan_type": plan_type,
+            "plan_label": _plan_label(plan_type),
+            "account_type": account_type,
+            "buckets": buckets if available else [],
+            "reset_credits": reset_credits if available else None,
+            "ordinary_usage_allowed": ordinary_usage_allowed,
+            "source": source if available else None,
+            "updated_at": updated_at if available else None,
+            "fetched_at": time.time(),
+            "stale": bool(stale) if available else False,
+            "warning": warning if available else None,
+            "error": error,
+            "error_code": error_code,
+        }
+
+    async def get_account_status(self, refresh: bool = False) -> dict:
+        now = time.monotonic()
+        cached = self._account_cache
+        if not refresh and cached is not None and now - cached[0] < cached[2]:
+            return {**cached[1], "cached": True}
+        async with self._account_lock:
+            now = time.monotonic()
+            cached = self._account_cache
+            if not refresh and cached is not None and now - cached[0] < cached[2]:
+                return {**cached[1], "cached": True}
+            # Read optional account identity and live rate limits concurrently.
+            account_task = asyncio.create_task(self._fetch_account_identity())
+            try:
+                live = await self._call(
+                    "account/rateLimits/read",
+                    {"excludeResetCreditDetails": True},
+                    timeout=ACCOUNT_LIVE_TIMEOUT,
+                )
+                live_error: Exception | None = None
+            except Exception as error:  # noqa: BLE001 - fall back to local snapshot
+                live = None
+                live_error = error
+            try:
+                identity = await account_task
+            except Exception:  # noqa: BLE001
+                identity = {}
+            plan_hint = identity.get("plan_type")
+            account_type = identity.get("account_type")
+            if live is not None:
+                buckets, plan_type, reset_credits, ordinary = _parse_live_rate_limits(live)
+                if buckets:
+                    payload = self._account_payload(
+                        buckets=buckets,
+                        plan_type=plan_type or plan_hint,
+                        account_type=account_type,
+                        reset_credits=reset_credits,
+                        ordinary_usage_allowed=ordinary,
+                        source="live",
+                        updated_at=time.time(),
+                        stale=False,
+                    )
+                    self._account_cache = (time.monotonic(), payload, ACCOUNT_CACHE)
+                    return {**payload, "cached": False}
+                live_error = BridgeError("额度响应为空", 502, "rate_limits_empty")
+            snapshot = await asyncio.to_thread(_read_session_rate_snapshot, self._sessions_dir)
+            if snapshot is not None:
+                bucket = snapshot["bucket"]
+                payload = self._account_payload(
+                    buckets=[bucket],
+                    plan_type=bucket.get("plan_type") or plan_hint,
+                    account_type=account_type,
+                    source="session",
+                    updated_at=snapshot.get("updated_at"),
+                    stale=True,
+                    warning="实时额度暂时无法获取，显示最近一次记录",
+                )
+                self._account_cache = (time.monotonic(), payload, ACCOUNT_SESSION_CACHE)
+                return {**payload, "cached": False}
+            if isinstance(live_error, BridgeError) and live_error.code == "app_server_unavailable":
+                message = "Codex app-server 未连接，暂时无法读取额度"
+            else:
+                message = "无法获取实时额度（Codex 网络请求失败，且没有可用的本地记录）"
+            payload = self._account_payload(
+                plan_type=plan_hint,
+                account_type=account_type,
+                error=message,
+                error_code="rate_limits_unavailable",
+            )
+            return {**payload, "cached": False}
 
     # -- thread actions: review, compact ---------------------------------
     async def _active_turn_for(self, tid: str) -> str | None:

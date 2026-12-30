@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -827,6 +828,101 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await bridge.stop()
         self.assertIsNone(bridge._monitor_task)
+
+    async def test_account_rate_limits_live_and_cache(self):
+        result = await self.bridge.get_account_status()
+        self.assertTrue(result["available"])
+        self.assertEqual(result["source"], "live")
+        self.assertFalse(result["stale"])
+        self.assertEqual(result["plan_type"], "plus")
+        self.assertEqual(result["plan_label"], "Plus")
+        self.assertEqual(result["account_type"], "chatgpt")
+        self.assertTrue(result["ordinary_usage_allowed"])
+        self.assertEqual(result["reset_credits"], {"available_count": 1})
+        self.assertEqual(len(result["buckets"]), 1)
+        bucket = result["buckets"][0]
+        self.assertEqual(bucket["limit_id"], "codex")
+        self.assertEqual(bucket["primary"]["used_percent"], 22)
+        self.assertEqual(bucket["primary"]["window_minutes"], 300)
+        self.assertEqual(bucket["secondary"]["used_percent"], 8)
+        self.assertEqual(bucket["secondary"]["window_minutes"], 10080)
+        self.assertEqual(bucket["credits"], {"has_credits": False, "unlimited": False, "balance": None})
+        self.assertEqual(self.codex.rate_limits_reads, 1)
+
+        cached = await self.bridge.get_account_status()
+        self.assertTrue(cached["cached"])
+        self.assertEqual(self.codex.rate_limits_reads, 1)
+
+        refreshed = await self.bridge.get_account_status(refresh=True)
+        self.assertFalse(refreshed["cached"])
+        self.assertEqual(self.codex.rate_limits_reads, 2)
+
+        self.bridge.on_app_notification("account/rateLimits/updated", {"rateLimits": {}})
+        event = await self.wait_event("account.updated")
+        self.assertEqual(event["type"], "account.updated")
+        await self.bridge.get_account_status()
+        self.assertEqual(self.codex.rate_limits_reads, 3)
+
+    async def test_account_rate_limits_session_fallback(self):
+        self.codex.rate_limits_error = "failed to fetch codex rate limits: network down"
+        sessions = self.root / "sessions"
+        day = sessions / "2026" / "12" / "30"
+        day.mkdir(parents=True)
+        snapshot = {
+            "limit_id": "codex",
+            "limit_name": None,
+            "primary": {"used_percent": 7.0, "window_minutes": 300, "resets_at": 1798616476},
+            "secondary": {"used_percent": 1.0, "window_minutes": 10080, "resets_at": 1799203276},
+            "credits": {"has_credits": False, "unlimited": False, "balance": "0"},
+            "plan_type": "plus",
+        }
+        line = {
+            "timestamp": "2026-12-30T02:45:35.963Z",
+            "type": "event_msg",
+            "payload": {"type": "token_count", "rate_limits": snapshot},
+        }
+        (day / "rollout-older.jsonl").write_text(
+            json.dumps(line) + "\n" + json.dumps({"timestamp": "2026-12-30T02:46:00Z", "payload": {}}) + "\n",
+            encoding="utf-8",
+        )
+        # A newer session file without quota data must be skipped.
+        (day / "rollout-newer.jsonl").write_text(
+            json.dumps({"timestamp": "2026-12-30T03:00:00Z", "payload": {"type": "token_count"}}) + "\n",
+            encoding="utf-8",
+        )
+        older = day / "rollout-older.jsonl"
+        newer = day / "rollout-newer.jsonl"
+        os.utime(older, (1000, 1000))
+        os.utime(newer, (2000, 2000))
+        self.bridge._sessions_dir = sessions
+        result = await self.bridge.get_account_status()
+        self.assertTrue(result["available"])
+        self.assertEqual(result["source"], "session")
+        self.assertTrue(result["stale"])
+        self.assertIn("实时额度", result["warning"])
+        self.assertIn("最近一次记录", result["warning"])
+        self.assertEqual(result["plan_type"], "plus")
+        self.assertAlmostEqual(result["updated_at"], 1798598735.963, places=3)
+        bucket = result["buckets"][0]
+        self.assertEqual(bucket["primary"]["used_percent"], 7)
+        self.assertEqual(bucket["secondary"]["used_percent"], 1)
+        self.assertEqual(self.codex.rate_limits_reads, 1)
+        again = await self.bridge.get_account_status()
+        self.assertTrue(again["cached"])
+        self.assertEqual(self.codex.rate_limits_reads, 1)
+
+    async def test_account_rate_limits_unavailable(self):
+        self.codex.rate_limits_error = "failed to fetch codex rate limits: network down"
+        self.bridge._sessions_dir = self.root / "no-sessions"
+        result = await self.bridge.get_account_status()
+        self.assertFalse(result["available"])
+        self.assertEqual(result["buckets"], [])
+        self.assertEqual(result["error_code"], "rate_limits_unavailable")
+        self.assertIn("无法获取实时额度", result["error"])
+        self.assertEqual(result["plan_type"], "plus")
+        self.assertEqual(result["plan_label"], "Plus")
+        self.assertEqual(result["source"], None)
+        self.assertFalse(result["cached"])
 
     async def test_status(self):
         status = self.bridge.status()

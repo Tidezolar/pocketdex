@@ -7,6 +7,7 @@ import {
 } from '../ui.js';
 import { renderMarkdown, enhanceMarkdown } from '../markdown.js';
 import { navigate, chatUrl, projectUrl } from '../router.js';
+import { getModelChoice, openModelPicker, fetchModels, currentModelView, effortLabel } from '../modelpicker.js';
 
 const PAGE_LIMIT = 8;
 const MAX_ATTACH = 8;
@@ -20,9 +21,6 @@ const SLASH_COMMANDS = [
   { id: 'compact', label: '/compact', hint: '压缩当前对话上下文', keywords: 'compact 压缩 上下文' },
   { id: 'mention', label: '/mention', hint: '引用项目文件（等同输入 @）', keywords: 'mention 文件 引用' },
 ];
-const EFFORT_LABELS = {
-  minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '很高', max: '最高', ultra: '超高',
-};
 
 function formatBytes(bytes) {
   const value = Number(bytes) || 0;
@@ -66,8 +64,7 @@ export function ChatPage({ root, params, ctx }) {
   let skillsLoading = false;
   let skillsError = '';
   let skillsErrorAt = 0;
-  let modelsCache = null;
-  let selectedModel = null;
+  let selectedModel = getModelChoice();
   const pickedSkills = new Map();
   let menu = null;
   let searchTimer = null;
@@ -101,12 +98,14 @@ export function ChatPage({ root, params, ctx }) {
       <button class="scroll-bottom" id="scroll-bottom" hidden aria-label="回到底部">↓</button>
       <footer class="composer" id="composer">
         <div class="composer-pop" id="composer-pop" hidden></div>
-        <div class="composer-meta" id="composer-meta" hidden></div>
         <div class="attach-strip" id="attach-strip" hidden></div>
         <div class="composer-row">
           <button class="icon-btn attach-btn" id="btn-attach" aria-label="添加附件">${icon('paperclip', 22)}</button>
           <input type="file" id="file-input" multiple hidden>
-          <textarea id="chat-input" rows="1" placeholder="给 Codex 发消息…" enterkeyhint="send" autocomplete="off" autocapitalize="sentences"></textarea>
+          <div class="composer-box">
+            <div class="composer-meta" id="composer-meta" hidden></div>
+            <textarea id="chat-input" rows="1" placeholder="给 Codex 发消息…" enterkeyhint="send" autocomplete="off" autocapitalize="sentences"></textarea>
+          </div>
           <button class="round-btn stop" id="btn-stop" aria-label="中断任务" hidden>${icon('stop', 18)}</button>
           <button class="round-btn send" id="btn-send" aria-label="发送">${icon('send', 20)}</button>
         </div>
@@ -213,14 +212,13 @@ export function ChatPage({ root, params, ctx }) {
   }
 
   function updateComposerMeta() {
-    if (!selectedModel) {
-      composerMeta.hidden = true;
-      composerMeta.innerHTML = '';
-      return;
-    }
-    const effortLabel = EFFORT_LABELS[selectedModel.effort] || selectedModel.effort || '';
+    const view = currentModelView(selectedModel);
+    // Inline with the composer box: no extra row above the input.
+    const extra = selectedModel
+      ? effortLabel(selectedModel.effort)
+      : (view.detail === 'Codex 默认模型' ? '默认' : '');
     composerMeta.hidden = false;
-    composerMeta.innerHTML = `<button type="button" class="model-pill" data-open-models>${icon('spark', 13)}<span>${esc(selectedModel.displayName || selectedModel.id)}${effortLabel ? ` · ${esc(effortLabel)}` : ''}</span></button>`;
+    composerMeta.innerHTML = `<button type="button" class="model-pill" data-open-models title="${esc(view.text)}">${icon('spark', 13)}<span class="pill-name">${esc(view.title)}</span>${extra ? `<span class="pill-extra">${esc(extra)}</span>` : ''}</button>`;
   }
 
   function autosize() {
@@ -1551,7 +1549,7 @@ export function ChatPage({ root, params, ctx }) {
       inputEl.focus();
       refreshMenu(true);
     } else if (action === 'model') {
-      openModelPicker();
+      openChatModelPicker();
     } else if (action === 'review') {
       startReview();
     } else if (action === 'compact') {
@@ -1578,123 +1576,14 @@ export function ChatPage({ root, params, ctx }) {
     renderMenuState(menu);
   }
 
-  async function fetchModels(force = false) {
-    if (!force && modelsCache) return modelsCache;
-    const res = await api.models(force);
-    modelsCache = res;
-    return res;
-  }
-
-  function openModelPicker() {
-    let data = null;
-    let errorText = '';
-    let loading = true;
-    let closed = false;
-    let draft = selectedModel ? { ...selectedModel } : null;
-    const body = document.createElement('div');
-    body.className = 'model-picker';
-    const sheet = openSheet({ title: '模型与推理强度', body, onClose: () => { closed = true; } });
-    const findModel = (id) => (data && Array.isArray(data.models) ? data.models.find((model) => model.id === id) : null);
-
-    const render = () => {
-      if (closed) return;
-      if (loading) {
-        body.innerHTML = '<div class="menu-hint"><span class="spinner"></span>正在读取模型列表…</div>';
-        return;
-      }
-      if (errorText) {
-        body.innerHTML = `<div class="menu-hint menu-error">${esc(errorText)}</div><div class="sheet-actions"><button type="button" class="btn btn-primary" data-act="retry">重试</button></div>`;
-        return;
-      }
-      if (!data || !Array.isArray(data.models) || !data.models.length) {
-        body.innerHTML = '<div class="menu-hint">没有可用的模型</div>';
-        return;
-      }
-      if (!draft) {
-        const def = findModel(data.default) || data.models[0];
-        draft = { id: def.id, displayName: def.displayName || def.id, effort: def.defaultReasoningEffort || 'medium' };
-      }
-      const current = findModel(draft.id) || data.models[0];
-      if (draft.id !== current.id) draft.id = current.id;
-      draft.displayName = current.displayName || current.id;
-      const efforts = Array.isArray(current.reasoningEfforts) ? current.reasoningEfforts : [];
-      if (efforts.length && !efforts.some((option) => option.effort === draft.effort)) {
-        draft.effort = current.defaultReasoningEffort || efforts[0].effort;
-      }
-      if (!draft.effort) draft.effort = current.defaultReasoningEffort || (efforts[0] && efforts[0].effort) || '';
-      body.innerHTML = `
-        <div class="model-list">${data.models.map((model) => `
-          <button type="button" class="model-item${model.id === draft.id ? ' selected' : ''}" data-model="${esc(model.id)}">
-            <span class="model-main">
-              <span class="model-name">${esc(model.displayName || model.id)}${model.isDefault ? '<span class="model-default-tag">默认</span>' : ''}</span>
-              ${model.description ? `<span class="model-desc">${esc(model.description)}</span>` : ''}
-            </span>
-            ${model.id === draft.id ? `<span class="model-check">${icon('check', 16)}</span>` : ''}
-          </button>`).join('')}</div>
-        <div class="model-effort-head">推理强度</div>
-        <div class="effort-list">${efforts.map((option) => `
-          <button type="button" class="effort-chip${option.effort === draft.effort ? ' selected' : ''}" data-effort="${esc(option.effort)}" title="${esc(option.description || '')}">
-            ${esc(EFFORT_LABELS[option.effort] || option.effort)}<span>${esc(option.effort)}</span>
-          </button>`).join('')}</div>
-        <div class="model-actions">
-          <button type="button" class="btn btn-ghost" data-act="reset">恢复默认</button>
-          <button type="button" class="btn btn-primary" data-act="apply">使用此模型</button>
-        </div>`;
-    };
-
-    const load = (force = false) => {
-      loading = true;
-      errorText = '';
-      render();
-      fetchModels(force).then((res) => {
-        if (closed) return;
-        data = res;
-        loading = false;
-        render();
-      }).catch((error) => {
-        if (closed) return;
-        loading = false;
-        errorText = (error && error.message) || '模型列表加载失败';
-        render();
-      });
-    };
-
-    body.addEventListener('click', (event) => {
-      const modelBtn = event.target.closest('[data-model]');
-      if (modelBtn) {
-        const model = findModel(modelBtn.dataset.model);
-        if (model) {
-          draft = { id: model.id, displayName: model.displayName || model.id, effort: model.defaultReasoningEffort || 'medium' };
-          render();
-        }
-        return;
-      }
-      const effortBtn = event.target.closest('[data-effort]');
-      if (effortBtn && draft) {
-        draft.effort = effortBtn.dataset.effort;
-        render();
-        return;
-      }
-      const actBtn = event.target.closest('[data-act]');
-      if (!actBtn) return;
-      const act = actBtn.dataset.act;
-      if (act === 'retry') {
-        load(true);
-      } else if (act === 'reset') {
-        selectedModel = null;
+  function openChatModelPicker() {
+    openModelPicker({
+      title: '模型与推理强度',
+      onSelect: (choice) => {
+        selectedModel = choice;
         updateComposerMeta();
-        sheet.close();
-        toast('已恢复默认模型', 'success');
-      } else if (act === 'apply' && draft) {
-        selectedModel = { id: draft.id, displayName: draft.displayName || draft.id, effort: draft.effort || '' };
-        updateComposerMeta();
-        sheet.close();
-        const label = selectedModel.effort ? ` · ${EFFORT_LABELS[selectedModel.effort] || selectedModel.effort}` : '';
-        toast(`已切换模型：${selectedModel.displayName}${label}`, 'success');
-      }
+      },
     });
-
-    load(false);
   }
 
   async function startReview() {
@@ -1880,7 +1769,7 @@ export function ChatPage({ root, params, ctx }) {
     if (btn) removeAttachment(btn.dataset.remove);
   });
   composerMeta.addEventListener('click', (event) => {
-    if (event.target.closest('[data-open-models]')) openModelPicker();
+    if (event.target.closest('[data-open-models]')) openChatModelPicker();
   });
   composerPop.addEventListener('mousedown', (event) => event.preventDefault());
   composerPop.addEventListener('click', (event) => {
@@ -1951,6 +1840,9 @@ export function ChatPage({ root, params, ctx }) {
 
   updateHeader();
   updateComposer();
+  if (!selectedModel) {
+    fetchModels().then(() => { if (!destroyed) updateComposerMeta(); }).catch(() => {});
+  }
   loadInitial();
 
   return {

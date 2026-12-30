@@ -13,6 +13,27 @@ class FakeCodex:
         self._seq = itertools.count(1)
         self.threads: dict[str, dict] = {}
         self.call_log: list[dict] = []
+        now = int(time.time())
+        self.account = {
+            "account": {"type": "chatgpt", "email": "tester@example.com", "planType": "plus"},
+            "requiresOpenaiAuth": True,
+        }
+        self.rate_limits_error: str | None = None
+        self.rate_limits_reads = 0
+        self.rate_limits = {
+            "rateLimits": {
+                "limitId": "codex",
+                "limitName": None,
+                "primary": {"usedPercent": 22, "windowDurationMins": 300, "resetsAt": now + 3600},
+                "secondary": {"usedPercent": 8, "windowDurationMins": 10080, "resetsAt": now + 86400},
+                "credits": {"hasCredits": False, "unlimited": False, "balance": None},
+                "planType": "plus",
+                "rateLimitReachedType": None,
+            },
+            "rateLimitsByLimitId": None,
+            "rateLimitResetCredits": {"availableCount": 1, "credits": []},
+            "ordinaryUsageAllowed": True,
+        }
 
     # -- fixtures --------------------------------------------------------
     def now(self) -> int:
@@ -257,6 +278,15 @@ class FakeCodex:
                     ],
                 })
             return {"data": data}
+
+        if method == "account/read":
+            return copy.deepcopy(self.account)
+
+        if method == "account/rateLimits/read":
+            self.rate_limits_reads += 1
+            if self.rate_limits_error:
+                raise FakeRpcError(-32603, self.rate_limits_error)
+            return copy.deepcopy(self.rate_limits)
 
         if method == "model/list":
             return {

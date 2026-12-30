@@ -275,6 +275,10 @@ def create_app(
         refresh = (request.query.get("refresh") or "").lower() in ("1", "true", "yes")
         return web.json_response(await bridge.list_models(refresh=refresh))
 
+    async def api_account(request: web.Request):
+        refresh = (request.query.get("refresh") or "").lower() in ("1", "true", "yes")
+        return web.json_response(await bridge.get_account_status(refresh=refresh))
+
     # -- threads ---------------------------------------------------------
     async def api_threads(request: web.Request):
         cwd = request.query.get("cwd") or None
@@ -622,6 +626,7 @@ def create_app(
     app.router.add_get("/api/files/search", api_file_search)
     app.router.add_get("/api/skills", api_skills)
     app.router.add_get("/api/models", api_models)
+    app.router.add_get("/api/account", api_account)
 
     app.router.add_get("/api/threads", api_threads)
     app.router.add_get("/api/threads/{tid}", api_thread)

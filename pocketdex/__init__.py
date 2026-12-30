@@ -2,7 +2,7 @@
 
 APP_NAME = "PocketDex"
 APP_ID = "pocketdex"
-VERSION = "0.8.0"
+VERSION = "0.9.0"
 PROTOCOL_VERSION = 1
 
 __all__ = ["APP_NAME", "APP_ID", "VERSION", "PROTOCOL_VERSION"]

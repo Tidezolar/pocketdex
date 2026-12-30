@@ -1,6 +1,6 @@
 # PocketDex 设计说明
 
-本文记录 PocketDex v0.8.0 的结构、数据模型、接口与安全边界，供二次开发和排查问题参考。面向使用者的安装与部署步骤见 [README](../README.md)。
+本文记录 PocketDex v0.9.0 的结构、数据模型、接口与安全边界，供二次开发和排查问题参考。面向使用者的安装与部署步骤见 [README](../README.md)。
 
 ## 1. 目标与边界
 
@@ -15,7 +15,7 @@
 ```text
 ┌────────────── 手机浏览器 / PWA / PocketDex for Android ──────────────┐
 │ index.html · app.js（路由） · pages/{pair,home,project,chat,files,settings} │
-│ markdown.js · ws.js（自动重连） · push.js · theme.js · sw.js          │
+│ markdown.js · modelpicker.js · ws.js（自动重连） · push.js · theme.js · sw.js │
 └───────────────────────────────┬───────────────────────────────────────┘
                      HTTPS / WebSocket（Bearer 令牌）
 ┌───────────────────────────────┴───────────────────────────────────────┐
@@ -40,7 +40,7 @@
 | `app_server.py` | app-server JSON-RPC 客户端：校验 socket 属主与类型、自动重连、请求超时；对客户端未实现的服务端请求按失败关闭处理。 |
 | `normalize.py` | 把线程、轮次、item 以及流式 delta 归一成稳定的前端块模型（文本、推理、命令、文件变更、搜索、计划等）。 |
 | `assets.py` | 上传资产（图片与普通文件）的存储、去重、内容嗅探、安全文件名、类型/大小校验、签名 URL 校验；普通文件固定按附件下载。 |
-| `bridge.py` | 核心业务：项目、线程列表/详情/历史分页、发送、steer、中断、重命名、审批、完成监控与通知去重；服务器文件列表、文件搜索（供 `@` 菜单）、技能/模型列表缓存、审查与上下文压缩、普通文件复制到项目 `.pocketdex/uploads/`、发送时携带技能与模型/推理强度覆盖（限用户主目录）。 |
+| `bridge.py` | 核心业务：项目、线程列表/详情/历史分页、发送、steer、中断、重命名、审批、完成监控与通知去重；服务器文件列表、文件搜索（供 `@` 菜单）、技能/模型列表缓存、账号额度与本地会话快照回退、审查与上下文压缩、普通文件复制到项目 `.pocketdex/uploads/`、发送时携带技能与模型/推理强度覆盖（限用户主目录）。 |
 | `notifications.py` | Web Push 订阅与发送、ntfy 发布、测试通知；完成通知带摘要与跳转链接。 |
 | `web.py` | 路由、鉴权中间件、Origin 校验、安全响应头、WebSocket、静态 PWA。 |
 | `cli.py` | `serve` / `pair` / `devices` / `doctor`；手机可达地址推断（`suggest_base_urls`）、一键配对链接生成（`pair_link`）与配对目标打印（`print_pair_targets`）。 |
@@ -48,7 +48,9 @@
 前端要点：
 
 - `web/js/app.js` 负责启动、登录态检查、WebSocket 生命周期与全局连接状态条。
-- `web/js/pages/chat.js` 负责消息流合并（按 item id 更新块）、流式节流渲染、向上滚动分页、附件上传（图片缩略图与普通文件 chip，v0.8.0 改为并发上传）、审批弹层、中断/steer、重命名与删除对话；v0.8.0 起流式期间只更新纯文本与光标，完成后统一渲染 Markdown 并保持底部滚动；v0.7.0 增加输入区弹层菜单：`/` 触发快捷命令与技能列表、`@` 防抖搜索项目文件、`/model` 模型与推理强度选择弹层，支持键盘与触控，组件卸载时清理计时器与事件监听；用户消息中的内部附件引用块与线程摘要会还原为干净的文件标签。
+- `web/js/pages/chat.js` 负责消息流合并（按 item id 更新块）、流式节流渲染、向上滚动分页、附件上传（图片缩略图与普通文件 chip，v0.8.0 改为并发上传）、审批弹层、中断/steer、重命名与删除对话；v0.8.0 起流式期间只更新纯文本与光标，完成后统一渲染 Markdown 并保持底部滚动；v0.7.0 增加输入区弹层菜单：`/` 触发快捷命令与技能列表、`@` 防抖搜索项目文件、`/model` 模型与推理强度选择弹层，支持键盘与触控，组件卸载时清理计时器与事件监听；v0.9.0 起模型选择抽到 `web/js/modelpicker.js` 并持久化到本机，输入区始终显示当前模型 pill（未选择时显示 Codex 默认模型）；用户消息中的内部附件引用块与线程摘要会还原为干净的文件标签。
+- `web/js/modelpicker.js` 统一首页与对话页的模型选择：`localStorage` 键 `pocketdex.model.v1` 保存 `{id, displayName, effort}`，共享 `fetchModels()` 缓存与请求去重；`currentModelView()` 在未选择时结合模型缓存展示默认模型；`openModelPicker({ onSelect })` 渲染模型列表、推理强度 chips、「恢复默认」与「使用此模型」，选择后派发 `pocketdex:model-changed` 事件并 toast 提示。
+- `web/js/pages/home.js` 在列表上方独立渲染仪表盘容器 `#home-dashboard`（不随列表刷新重建）：当前模型卡片与 Codex 额度卡片。额度卡片将 `buckets` 中的 `primary` / `secondary` 映射为「5 小时额度」「每周额度」等窗口，显示剩余百分比、进度条、重置时间、额外额度与可用重置次数；实时额度失败时展示 `warning` 与最近更新时间。下拉刷新并行刷新列表与强制额度；监听 `account.updated` 与 `connection` 防抖刷新，`turn.completed` 后 1.5 秒强制静默刷新，前台每 120 秒静默刷新一次；已有数据时静默刷新不清空卡片。
 - `web/js/pages/files.js` 提供服务器文件浏览器（`#/files?path=`）与文件查看页（`#/file?path=`）：目录列表、Markdown / 文本代码 / 图片预览、视频与音频内嵌播放、PDF/二进制「打开 / 下载」外部打开、所在目录跳转；首页右上角与项目页「文件」按钮是入口。目录列表在会话内缓存并后台静默刷新，返回目录时恢复滚动位置。
 - `bridge.list_files` 使用 `os.scandir` 读取目录，先按「目录优先、名称不区分大小写」排序，再只对前 500 项执行 `stat()` 组装返回数据；普通文件不逐项 `resolve()`，仅符号链接会解析并校验是否仍在用户主目录内。
 - `web/js/markdown.js` 使用本地 vendor（marked + DOMPurify + highlight.js），在严格 CSP 下渲染 Markdown 与 GFM 表格，并增强代码块复制、图片预览；对话中的本地文档链接（绝对路径、相对工作目录、`file://`）会改写为应用内 `#/file?path=` 路由，文件查看页内的相对链接按当前文件所在目录解析。
@@ -100,6 +102,7 @@ assets/        上传图片与缓存的本地图片
 | `GET /api/files/search?cwd=&q=` | 项目文件模糊搜索（供 `@` 菜单）：调用 app-server `fuzzyFileSearch`，只返回相对项目目录路径、文件名与匹配类型，最多 30 项；`cwd` 必须是安全目录。 |
 | `GET /api/skills?cwd=&refresh=1` | 当前项目可用技能列表（`skills/list`），按启用状态过滤并去重，缓存 120 秒，支持 `refresh=1` 强制刷新。 |
 | `GET /api/models?refresh=1` | 可用模型与推理强度列表（`model/list`），缓存 300 秒，返回默认模型与各模型支持的 effort。 |
+| `GET /api/account?refresh=1` | 当前 Codex 账号额度与套餐：并发读取 `account/rateLimits/read` 与 `account/read`（仅取账号类型与套餐，不返回邮箱）；实时额度失败时回退读取 `~/.codex/sessions` 最近的 `token_count` 额度快照并返回 `source:"session"`、`stale:true` 与 `warning`；都不可用时返回 `available:false` 与错误说明。实时结果缓存 30 秒、回退结果缓存 60 秒，`refresh=1` 绕过缓存。 |
 | `GET /api/threads?cwd=&cursor=&limit=` | 线程列表（按项目目录过滤、分页）。 |
 | `GET /api/threads/{tid}` | 线程详情与状态。 |
 | `GET /api/threads/{tid}/turns?cursor=&limit=&lite=` | 历史轮次分页，返回 `items` 与 `next_cursor`（游标原样透传给 app-server）。`lite=1` 时命令输出先置空并带 `output_deferred`，推理条目省略原始正文，用于加快首屏加载；不传 `lite` 保持旧客户端兼容。 |
@@ -128,7 +131,7 @@ assets/        上传图片与缓存的本地图片
 连接 `GET /api/ws`，令牌可通过 `Authorization: Bearer`、`Sec-WebSocket-Protocol: pocketdex.v1, token.<token>` 或 `?token=` 传递。连接后服务端先发 `hello`：
 
 ```json
-{"type":"hello","app":"pocketdex","version":"0.8.0","protocol":1,"app_server_connected":true,"server_time":1730000000.0}
+{"type":"hello","app":"pocketdex","version":"0.9.0","protocol":1,"app_server_connected":true,"server_time":1730000000.0}
 ```
 
 客户端可发送 `{"type":"ping"}`，服务端回 `{"type":"pong","ts":…}`。其余为服务端推送事件，前端按 `type` 分发：
@@ -144,6 +147,7 @@ assets/        上传图片与缓存的本地图片
 | `turn.plan` | 任务计划更新。 |
 | `approval.requested` / `approval.resolved` | 审批请求与结果。 |
 | `notify` | 应用内完成通知（与推送内容一致）。 |
+| `account.updated` | 账号或额度信息可能变化（由 app-server 的 `account/rateLimits/updated` / `account/updated` 触发），前端据此刷新额度。 |
 
 ## 6. 对话与通知流程
 
@@ -286,3 +290,27 @@ JS Bridge（`window.PocketDexAndroid`，由 `web/js/pages/settings.js` 调用）
 
 - `tests/test_bridge.py` 覆盖最近对话顺序、隐藏项目及恢复；`tests/test_web.py` 覆盖 `/api/projects` 返回 `threads`、移除/恢复项目、`DELETE /api/threads/{tid}`（含重复删除 404）与静态资源 `Cache-Control: no-cache`；`tests/test_normalize_assets.py` 覆盖 worktree `gitdir`/`commondir` 的 exclude 写入与点文件命名。167 上 111 项测试全部通过。
 - 实机验证：167 上 live API 实测新建临时对话、最近对话包含新线程、`DELETE /api/threads/{tid}` 后返回 404 并从列表消失；MuMu 模拟器实测首页展示跨项目最近对话、长回复流式输出与完成后 Markdown 渲染、更多菜单删除确认并跳转项目页；临时线程、项目目录、设备与 token 已清理。
+
+## 15. 额度显示与全局模型切换（v0.9.0）
+
+目标是在首页直接看到当前模型与 Codex 剩余额度，并让模型选择脱离单个对话页面、在整台设备上持久生效。
+
+**后端（`pocketdex/bridge.py` / `pocketdex/web.py`）**
+
+- 实时额度：`Bridge.get_account_status(refresh=False)` 并发调用 `account/rateLimits/read`（`excludeResetCreditDetails: true`，超时 4 秒）与 `account/read`（只提取 `account.type` 与 `planType`，不返回邮箱）；解析同时兼容 camelCase 与 snake_case，`rateLimitsByLimitId` 优先、`rateLimits` 回退，`codex` bucket 排前、最多 4 个；每个窗口归一为 `used_percent / window_minutes / resets_at`，另带 `credits`、`rate_limit_reached_type`、`limit_id / limit_name / plan_type`。
+- 本地快照回退：实时请求失败或返回空时，按年月日目录倒序读取 `~/.codex/sessions` 下最近 8 个 `rollout-*.jsonl`，每个文件只读尾部 2 MB 并逆序查找 `payload.type == "token_count"` 且含 `rate_limits` 的记录；命中时返回 `available:true`、`source:"session"`、`stale:true`、`warning:"实时额度暂时无法获取，显示最近一次记录"` 与快照时间 `updated_at`。实时与回退都不可用时返回 `available:false`、`error_code:"rate_limits_unavailable"` 以及可读的失败说明。
+- 缓存与事件：live 结果缓存 30 秒、回退结果缓存 60 秒，`refresh=1` 绕过缓存；同一把 `_account_lock` 内复用缓存结果；收到 app-server 的 `account/rateLimits/updated` 或 `account/updated` 通知时清空缓存并广播 `account.updated`。
+- 接口：`GET /api/account` 返回 `available / plan_type / plan_label / account_type / buckets / reset_credits / ordinary_usage_allowed / source / updated_at / fetched_at / stale / warning / error / error_code / cached`；计划名映射为 `Free / Plus / Pro / Team / Enterprise / Edu` 等可读标签。
+
+**前端（`web/js/modelpicker.js` / `web/js/pages/home.js` / `web/js/pages/chat.js`）**
+
+- 模型选择：`pocketdex.model.v1` 保存 `{id, displayName, effort}`；首页模型卡片与对话输入区模型 pill 共用 `modelpicker.js` 的 `openModelPicker()`、`currentModelView()` 与带请求去重的 `fetchModels()`；未选择时展示模型缓存中的默认模型（缓存未就绪时显示「默认模型」）；切换后 toast 提示并持久化，恢复默认会删除本地记录；对话页仍按原有 `model` / `effort` 字段发送，仅对新轮次生效。对话页的模型 pill 位于输入框容器（`.composer-box`）左侧，与发送按钮处于同一行，不再单独占用输入框上方一行；≤460px 时隐藏推理强度小标签、保留模型名，保证窄屏输入空间。
+- 首页仪表盘：`#home-dashboard` 独立于 `#home-content`，列表刷新不会重建卡片；宽屏两列（模型卡 + 额度卡），≤720px 单列。额度窗口按 `window_minutes` 显示「5 小时额度」「每周额度」「每日额度」等，展示剩余百分比、已用进度条、重置时间（小于 1 小时显示「N 分钟后重置」、当天「今天 HH:mm 重置」、次日「明天 HH:mm 重置」、已过期显示「重置时间已过」）；剩余 ≤30% 变琥珀色、≤10% 变红色；附带额外额度与可用重置次数；错误态显示说明与重试按钮。
+- 刷新策略：首次加载显示骨架屏；已有数据时静默刷新不清空卡片；手动刷新按钮与下拉刷新强制刷新（下拉同时并行刷新列表与额度）；监听 `account.updated` / `connection` 防抖刷新，`turn.completed` 1.5 秒后强制静默刷新；前台每 120 秒静默刷新，页面不可见时跳过，卸载时清理定时器与监听。
+- 缓存：`web/sw.js` 预缓存新增 `modelpicker.js`，版本更新为 `pocketdex-v0.9.0`；静默刷新与防抖避免闪烁和重复请求。
+
+**验证**
+
+- 本地 `python3 -m unittest discover -s tests -t .`：115 项通过（Windows 跳过 54 项仅 Unix 平台测试）；167 上 115 项全部通过。新增 `test_account_rate_limits_live_and_cache`、`test_account_rate_limits_session_fallback`、`test_account_rate_limits_unavailable`、`test_account_rate_limits_endpoint`，覆盖实时缓存、会话快照回退与跳过无额度文件、不可用错误、接口鉴权与 `refresh=1` 绕缓存。
+- 167 实测：`GET /api/account` 返回 `plan_label:"Plus"`、`source:"session"`、`stale:true`，主窗口 27% / 5 小时、次窗口 16% / 每周及 `updated_at`（实时请求因该机 app-server 代理网络超时按设计回退）；`GET /api/models` 返回默认 `gpt-6.3-astra` 与 9 个模型。
+- MuMu 实测：首页额度卡片与当前模型卡片正确显示；打开模型弹层选择 `GPT-6.2-Astra` + 推理强度「高」并应用，toast 与首页卡片同步更新；进入对话页输入框内左侧 pill 显示 `GPT-6.2-Astra · 高`（与发送按钮同一行），点开弹层为选中状态；点「恢复默认」后 pill 恢复 `GPT-6.3-Astra · 默认`。最终版输入框内模型 pill 显示 `GPT-6.3-Astra 默认`，切换 `GPT-6.2-Sol` + 高后显示 `GPT-6.2-Sol 高`。

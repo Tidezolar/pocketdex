@@ -1,10 +1,11 @@
 // Home page: recent threads + projects + new chat entry.
 
 import { api } from '../api.js';
-import { esc, icon, toast } from '../ui.js';
+import { esc, icon, toast, timeAgo } from '../ui.js';
 import { navigate, chatUrl, projectUrl, newChatUrl, filesUrl } from '../router.js';
 import { openDirPicker } from '../dirpicker.js';
 import { threadItemHtml, threadSkeletonHtml } from '../threadlist.js';
+import { openModelPicker, fetchModels, currentModelView, getModelChoice } from '../modelpicker.js';
 
 export function HomePage({ root, ctx }) {
   root.innerHTML = `
@@ -22,6 +23,7 @@ export function HomePage({ root, ctx }) {
       </header>
       <main class="page-body" id="home-body">
         <div class="ptr" id="ptr" aria-hidden="true"><span class="spinner"></span><span id="ptr-text">下拉刷新</span></div>
+        <section class="home-dashboard" id="home-dashboard" aria-label="模型与额度"></section>
         <div id="home-content">
           <div class="section-head"><span class="section-title">最近对话</span></div>
           <div class="thread-list">${threadSkeletonHtml(4)}</div>
@@ -33,6 +35,7 @@ export function HomePage({ root, ctx }) {
   const $ = (sel) => root.querySelector(sel);
   const bodyEl = $('#home-body');
   const contentEl = $('#home-content');
+  const dashboardEl = $('#home-dashboard');
   const pillEl = $('#conn-pill');
   const ptrEl = $('#ptr');
   const ptrTextEl = $('#ptr-text');
@@ -45,6 +48,13 @@ export function HomePage({ root, ctx }) {
   let touchStartY = null;
   let pulling = false;
   let refreshing = false;
+  let accountData = null;
+  let accountLoading = false;
+  let accountError = '';
+  let accountSequence = 0;
+  let quotaEventTimer = null;
+  let quotaEventForce = false;
+  let quotaInterval = null;
 
   function resetPtr() {
     ptrEl.style.transform = '';
@@ -71,6 +81,168 @@ export function HomePage({ root, ctx }) {
     const retry = contentEl.querySelector('#retry-btn');
     if (retry) retry.addEventListener('click', () => load());
   }
+
+  // -- dashboard: current model + Codex quota ---------------------------
+
+  function quotaWindowLabel(info) {
+    const mins = Number(info && info.window_minutes);
+    if (mins === 300) return '5 小时额度';
+    if (mins === 10080) return '每周额度';
+    if (mins === 1440) return '每日额度';
+    if (mins > 0 && mins % 1440 === 0) return `${mins / 1440} 天额度`;
+    if (mins > 0 && mins % 60 === 0) return `${mins / 60} 小时额度`;
+    return mins > 0 ? `${mins} 分钟额度` : '额度';
+  }
+
+  function resetText(resetsAt) {
+    const ts = Number(resetsAt);
+    if (!Number.isFinite(ts) || ts <= 0) return '';
+    const date = new Date(ts * 1000);
+    const now = new Date();
+    const diff = date.getTime() - now.getTime();
+    if (diff <= 0) return '重置时间已过';
+    const hm = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+    if (diff < 60 * 60 * 1000) return `${Math.max(1, Math.round(diff / 60000))} 分钟后重置`;
+    if (date.toDateString() === now.toDateString()) return `今天 ${hm} 重置`;
+    const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    if (date.toDateString() === tomorrow.toDateString()) return `明天 ${hm} 重置`;
+    return `${date.getMonth() + 1}月${date.getDate()}日 ${hm} 重置`;
+  }
+
+  function quotaCardBody(account) {
+    const cells = [];
+    for (const bucket of account.buckets || []) {
+      for (const key of ['primary', 'secondary']) {
+        const info = bucket && bucket[key];
+        if (!info) continue;
+        const used = Math.max(0, Math.min(100, Number(info.used_percent) || 0));
+        const remaining = Math.max(0, Math.round(100 - used));
+        const level = remaining <= 10 ? 'critical' : remaining <= 30 ? 'low' : '';
+        const label = quotaWindowLabel(info);
+        const reset = resetText(info.resets_at);
+        cells.push(`
+          <div class="quota-window ${level}">
+            <div class="quota-window-head">
+              <span class="quota-window-label">${esc(label)}</span>
+              <span class="quota-remain"><b>${remaining}%</b> 剩余</span>
+            </div>
+            <div class="quota-track" role="img" aria-label="${esc(label)}已用 ${used}%"><span class="quota-fill" style="width:${used}%"></span></div>
+            ${reset ? `<div class="quota-reset">${esc(reset)}</div>` : ''}
+          </div>`);
+      }
+    }
+    if (!cells.length) {
+      const credits = (account.buckets || []).map((bucket) => bucket && bucket.credits).find(Boolean);
+      if (credits && credits.unlimited) return '<div class="quota-empty-mini">当前账号为无限额度</div>';
+      return '<div class="quota-empty-mini">未返回额度窗口信息</div>';
+    }
+    const extras = [];
+    const credits = (account.buckets || []).map((bucket) => bucket && bucket.credits).find((item) => item && (item.unlimited || item.has_credits));
+    if (credits && credits.unlimited) extras.push('额外额度：无限');
+    else if (credits && credits.has_credits && credits.balance != null) extras.push(`额外额度：${credits.balance}`);
+    const resetCount = (account.reset_credits && Number(account.reset_credits.available_count)) || 0;
+    if (resetCount > 0) extras.push(`可用重置 ×${resetCount}`);
+    const notes = [];
+    if (account.warning) {
+      const when = account.updated_at ? ` · ${timeAgo(account.updated_at)}更新` : '';
+      notes.push(`<div class="quota-note">${icon('warning', 13)}<span>${esc(account.warning)}${esc(when)}</span></div>`);
+    }
+    const extrasHtml = extras.length ? `<div class="quota-extras">${extras.map((text) => `<span class="quota-chip">${esc(text)}</span>`).join('')}</div>` : '';
+    return `<div class="quota-grid${cells.length === 1 ? ' single' : ''}">${cells.join('')}</div>${extrasHtml}${notes.join('')}`;
+  }
+
+  function quotaCardHtml() {
+    const plan = accountData && accountData.plan_label ? `<span class="quota-plan">${esc(accountData.plan_label)}</span>` : '';
+    let body = '';
+    if (!accountData && accountLoading) {
+      body = `
+        <div class="quota-grid">
+          <div class="quota-window quota-skeleton"><span class="skeleton-line w60"></span><span class="skeleton-line"></span><span class="skeleton-line w40"></span></div>
+          <div class="quota-window quota-skeleton"><span class="skeleton-line w60"></span><span class="skeleton-line"></span><span class="skeleton-line w40"></span></div>
+        </div>`;
+    } else if (accountData && accountData.available) {
+      body = quotaCardBody(accountData);
+    } else {
+      const message = (accountData && accountData.error) || accountError || '暂时无法读取额度';
+      body = `<div class="quota-error">${icon('warning', 15)}<span class="quota-error-text">${esc(message)}</span><button type="button" class="mini-btn quota-retry" data-quota-retry>重试</button></div>`;
+    }
+    return `
+      <div class="dash-card quota-card">
+        <div class="dash-head">
+          <span class="dash-label">${icon('gauge', 14)}<span>Codex 额度</span>${plan}</span>
+          <button type="button" class="mini-btn quota-refresh${accountLoading ? ' is-loading' : ''}" id="quota-refresh" aria-label="刷新额度" title="刷新额度">${icon('refresh', 14)}</button>
+        </div>
+        ${body}
+      </div>`;
+  }
+
+  function modelCardHtml() {
+    const view = currentModelView();
+    return `
+      <button type="button" class="dash-card model-card" id="dash-model-card" title="切换模型">
+        <span class="dash-head">
+          <span class="dash-label">${icon('spark', 14)}<span>当前模型</span></span>
+          <span class="dash-more">切换 ${icon('right', 13)}</span>
+        </span>
+        <span class="dash-model-name">${esc(view.title)}</span>
+        <span class="dash-model-sub">${esc(view.detail || '')}</span>
+      </button>`;
+  }
+
+  function renderDashboard() {
+    if (destroyed || !dashboardEl) return;
+    dashboardEl.innerHTML = `${modelCardHtml()}${quotaCardHtml()}`;
+  }
+
+  function loadQuota({ force = false, silent = false } = {}) {
+    if (destroyed) return Promise.resolve();
+    const sequence = ++accountSequence;
+    accountLoading = true;
+    accountError = '';
+    if (force || (!accountData && !silent)) renderDashboard();
+    return api.account(force).then((data) => {
+      if (destroyed || sequence !== accountSequence) return;
+      accountData = data;
+    }).catch((error) => {
+      if (destroyed || sequence !== accountSequence) return;
+      accountError = (error && error.message) || '额度读取失败';
+      // Keep the last successful snapshot on a transient refresh failure.
+    }).finally(() => {
+      if (destroyed || sequence !== accountSequence) return;
+      accountLoading = false;
+      renderDashboard();
+    });
+  }
+
+  function scheduleQuotaReload(delay = 600, force = false) {
+    quotaEventForce = quotaEventForce || force;
+    if (quotaEventTimer) return;
+    quotaEventTimer = setTimeout(() => {
+      const runForce = quotaEventForce;
+      quotaEventTimer = null;
+      quotaEventForce = false;
+      if (!destroyed) loadQuota({ force: runForce, silent: true });
+    }, delay);
+  }
+
+  function refreshModelLabels() {
+    fetchModels().then(() => {
+      if (!destroyed) renderDashboard();
+    }).catch(() => {});
+  }
+
+  dashboardEl.addEventListener('click', (event) => {
+    if (event.target.closest('#dash-model-card')) {
+      openModelPicker({
+        title: '切换模型',
+        onSelect: () => renderDashboard(),
+      });
+      return;
+    }
+    if (event.target.closest('#quota-refresh') || event.target.closest('[data-quota-retry]')) {
+      if (!accountLoading) loadQuota({ force: true });
+    }
+  });
 
   function renderData(data) {
     const threads = (data.threads || []).slice().sort((a, b) => (b.recency_at || b.updated_at || 0) - (a.recency_at || a.updated_at || 0));
@@ -238,7 +410,10 @@ export function HomePage({ root, ctx }) {
     ptrEl.classList.add('visible', 'refreshing');
     ptrEl.classList.remove('ready');
     ptrTextEl.textContent = '刷新中…';
-    Promise.resolve(load({ silent: true })).finally(() => {
+    Promise.allSettled([
+      load({ silent: true }),
+      loadQuota({ force: true, silent: true }),
+    ]).finally(() => {
       refreshing = false;
       resetPtr();
     });
@@ -248,11 +423,24 @@ export function HomePage({ root, ctx }) {
 
   bindContent();
   updatePill(ctx.socket ? ctx.socket.state : 'connecting');
+  renderDashboard();
+  loadQuota();
+  if (!getModelChoice()) refreshModelLabels();
+  quotaInterval = setInterval(() => {
+    if (!destroyed && !document.hidden && !accountLoading) loadQuota({ silent: true });
+  }, 120000);
   const offEvent = ctx.socket ? ctx.socket.on((event) => {
     if (!event || !event.type) return;
     if (['thread.updated', 'thread.status', 'thread.name', 'turn.completed', 'thread.removed', 'connection'].includes(event.type)) scheduleReload();
+    if (event.type === 'account.updated' || event.type === 'connection') scheduleQuotaReload(600);
+    if (event.type === 'turn.completed') scheduleQuotaReload(1500, true);
   }) : () => {};
   const offState = ctx.socket ? ctx.socket.onState((state) => updatePill(state)) : () => {};
+  const onVisible = () => {
+    if (!destroyed && !accountLoading) loadQuota({ silent: true });
+  };
+  window.addEventListener('pocketdex:visible', onVisible);
+  window.addEventListener('pocketdex:online', onVisible);
   load();
 
   return {
@@ -260,7 +448,11 @@ export function HomePage({ root, ctx }) {
       destroyed = true;
       offEvent();
       offState();
+      window.removeEventListener('pocketdex:visible', onVisible);
+      window.removeEventListener('pocketdex:online', onVisible);
       if (reloadTimer) clearTimeout(reloadTimer);
+      if (quotaEventTimer) clearTimeout(quotaEventTimer);
+      if (quotaInterval) clearInterval(quotaInterval);
     },
   };
 }

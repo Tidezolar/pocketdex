@@ -94,6 +94,7 @@ export const api = {
     { timeout: 20000 },
   ),
   models: (refresh = false) => request('GET', `/api/models${refresh ? '?refresh=1' : ''}`, { timeout: 30000 }),
+  account: (refresh = false) => request('GET', `/api/account${refresh ? '?refresh=1' : ''}`, { timeout: 20000 }),
 
   threads: (cwd) => request('GET', `/api/threads${cwd ? `?cwd=${encodeURIComponent(cwd)}` : ''}`),
   thread: (id) => request('GET', `/api/threads/${encodeURIComponent(id)}`),

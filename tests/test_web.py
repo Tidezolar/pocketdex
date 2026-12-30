@@ -860,6 +860,32 @@ class WebApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await response.json(), {"ok": True, "thread_id": "thr_menu_compact"})
         self.assertTrue(any(call["method"] == "thread/compact/start" for call in self.codex.call_log))
 
+    async def test_account_rate_limits_endpoint(self):
+        token, _ = await self.pair()
+        headers = self.bearer(token)
+        self.codex.call_log.clear()
+        async with self.session.get(f"{self.base}/api/account", headers=headers) as response:
+            self.assertEqual(response.status, 200)
+            payload = await response.json()
+        self.assertTrue(payload["available"])
+        self.assertEqual(payload["source"], "live")
+        self.assertFalse(payload["cached"])
+        self.assertEqual(payload["plan_type"], "plus")
+        self.assertEqual(payload["plan_label"], "Plus")
+        self.assertEqual(payload["buckets"][0]["primary"]["used_percent"], 22)
+        self.assertEqual(payload["buckets"][0]["secondary"]["window_minutes"], 10080)
+        self.assertEqual(self.codex.rate_limits_reads, 1)
+        async with self.session.get(f"{self.base}/api/account", headers=headers) as response:
+            cached = await response.json()
+        self.assertTrue(cached["cached"])
+        self.assertEqual(self.codex.rate_limits_reads, 1)
+        async with self.session.get(f"{self.base}/api/account", params={"refresh": "1"}, headers=headers) as response:
+            refreshed = await response.json()
+        self.assertFalse(refreshed["cached"])
+        self.assertEqual(self.codex.rate_limits_reads, 2)
+        async with self.session.get(f"{self.base}/api/account") as response:
+            self.assertEqual(response.status, 401)
+
     async def test_notifications_api(self):
         token, _ = await self.pair()
         headers = self.bearer(token)

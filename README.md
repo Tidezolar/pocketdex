@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-v0.8.0-2b2b2b">
+  <img alt="version" src="https://img.shields.io/badge/version-v0.9.0-2b2b2b">
   <img alt="python" src="https://img.shields.io/badge/python-3.11%2B-3776ab">
   <img alt="android" src="https://img.shields.io/badge/android-8.0%2B-3ddc84">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-green">
@@ -35,6 +35,7 @@ PocketDex 是一个单用户、自托管的 Web 应用（PWA）：服务跑在�
 - **服务器文件浏览**：首页右上角文件夹按钮或项目页「文件」按钮进入服务器文件浏览器（限当前用户主目录，默认隐藏点文件），支持逐级浏览目录、查看 Markdown / 文本与代码 / 图片，以及直接播放视频/音频；PDF 与其他二进制文件提供「打开 / 下载」入口（Android 应用内调用系统浏览器）。目录与文件大小、修改时间一目了然，文件查看页可直接跳到所在目录。
 - **附件上传**：底部输入区可上传图片（最多 8 张）与任意普通文件（最多 4 个，单个文件上限 10 MB）；普通文件上传后复制到项目目录的 `.pocketdex/uploads/`，自动以 `@.pocketdex/uploads/…` 引用随消息发送，并在对话气泡中显示为文件标签。模型生成的本地图片通过带签名的能力 URL 内嵌在原文位置。
 - **输入区菜单（v0.7.0）**：输入 `/` 打开快捷命令与技能菜单，支持 `/model`（切换模型与推理强度）、`/review`、`/compact`、`/mention`（等同 `@`）以及直接筛选、选中技能；输入 `@` 搜索并引用当前项目文件。菜单支持键盘上下键 / Enter / Tab / Esc 与触屏点击；文件搜索防抖 160ms、最多返回 30 项，技能与模型列表在服务端缓存，技能列表按项目懒加载，过期响应会被丢弃，避免输入卡顿。
+- **额度与模型切换（v0.9.0）**：首页顶部展示当前模型卡片与 Codex 额度卡片，显示 5 小时 / 每周额度剩余百分比、进度条、重置时间与可用重置次数；额度在任务完成、账号事件与下拉刷新时自动更新，实时额度暂时无法获取时回退显示最近一次本地记录并标注更新时间。模型与推理强度的选择保存在本机、首页与对话页共用，也可在对话输入区的模型 pill 或 `/model` 中切换，下一条新对话轮次生效，支持一键恢复 Codex 默认模型。
 - **命令审批**：Codex 发起审批请求时以底部弹层展示命令与原因，可直接允许或拒绝。
 - **完成通知**：Web Push（VAPID，无第三方服务）与 ntfy 双通道；iOS 需先把 PWA 添加到主屏幕才能收到 Web Push。
 - **外观与设置**：跟随系统 / 浅色 / 深色主题；服务器状态、已配对设备、通知设置集中在一个页面。
@@ -123,7 +124,7 @@ python3 -m pocketdex pair
 
 除了把 PWA 添加到主屏幕，也可以安装原生 Android 应用 **PocketDex for Android**（包名 `xyz.tidez.pocketdex`，Android 8.0+）。应用只做两件事：提供原生配置页（服务器地址 + 配对码），并用 WebView 承载服务器下发的界面；对话界面与 PWA 同源，服务器升级后应用内界面自动同步，无需重新安装 APK。
 
-1. 在 [Releases](https://github.com/Tidezolar/pocketdex/releases) 下载 APK（`PocketDex-0.8.0.apk`）并安装；首次安装需允许「安装未知来源应用」。
+1. 在 [Releases](https://github.com/Tidezolar/pocketdex/releases) 下载 APK（`PocketDex-0.9.0.apk`）并安装；首次安装需允许「安装未知来源应用」。
 2. 在服务器上运行 `python3 -m pocketdex pair`：生成一次性配对码（10 分钟内有效），并同时打印**手机访问地址**、**一键配对链接**（`pocketdex://pair?url=…&code=…`）和网页配对链接（`http://<地址>/#/pair?code=…`）。如果只提示「仅监听 127.0.0.1」，用 `./scripts/install.sh --lan` 让手机可直连（或改用 `--url` 指定公网/Tailscale 地址）。
 3. 把「一键配对链接」复制到手机剪贴板，打开 **PocketDex** 点右上角「粘贴」：应用会自动识别链接、填好服务器地址与配对码并直接连接。也可以手动填写：**服务器地址**（如 `http://192.168.1.10:8790`、`https://dex.example.com`，可省略 `http://`），**配对码**可填可不填（留空则进入应用后在配对页输入），点「连接服务器」。
 4. 应用请求 `GET /api/health` 确认服务器可达后进入应用：已填配对码时自动预填到应用内配对页，默认设备名「Android 手机」（可修改），点「配对并连接」进入首页。之后再次打开应用会直接进入主界面；需要换服务器时，在「设置 → Android 应用 → 更换服务器」回到原生配置页（已预填当前地址）。
@@ -278,6 +279,7 @@ tools/                图标生成脚本（PWA 与 Android）
 
 | 版本 | 更新内容 |
 | --- | --- |
+| v0.9.0 | 首页新增当前模型卡片与 Codex 额度卡片：展示 5 小时 / 每周额度剩余百分比、进度条、重置时间、额外额度与可用重置次数，任务完成、账号事件、下拉刷新与定时静默刷新时自动更新；模型选择改为全设备持久化，首页与对话输入区共用同一选择并可恢复 Codex 默认模型。新增 `GET /api/account?refresh=1`：实时读取 `account/rateLimits/read` 与 `account/read`（不暴露邮箱），实时请求失败时回退读取 `~/.codex/sessions` 中最近一次 `token_count` 额度快照并标注更新时间；live 结果缓存 30 秒、回退结果缓存 60 秒，监听 `account/rateLimits/updated` / `account/updated` 推送 `account.updated` 事件。 |
 | v0.8.0 | 首页展示跨项目最近对话（最多 10 条，含项目名与运行中状态）；移除项目会真正隐藏（保留对话与文件，重新添加目录恢复）；对话页支持永久删除对话（二次确认，`DELETE /api/threads/{tid}`）。性能与体验：流式回复期间仅做纯文本增量更新，完成后渲染 Markdown 并保持底部滚动；附件并发上传；项目/线程列表加 1.5 秒合并缓存与目录校验去重，目录选择器只解析前 200 个有效子目录，状态与资产签名读取不再深拷贝整份状态；支持 Git worktree / submodule 的 `.git/info/exclude` 隔离上传目录；修复中文标点紧邻 `**` 时粗体显示为字面星号的问题。PWA 静态资源改为 `no-cache` 协商缓存，Service Worker 升级时自动刷新旧版（≤ v0.7）缓存页面。 |
 | v0.7.0 | 对齐桌面端 Codex 的输入区体验并控制性能开销：上传支持任意普通文件（最多 4 个，单个上限 10 MB），普通文件存入资产库后发送时复制到项目目录 `.pocketdex/uploads/` 并以 `@` 路径随消息引用，图片仍走 `localImage`；聊天输入 `/` 打开快捷命令与技能菜单（`/model`、`/review`、`/compact`、`/mention` 及技能筛选），`@` 搜索并引用项目文件；`/model` 可切换模型与推理强度，`/review`、`/compact` 直接触发审查与上下文压缩；选中技能以结构化 `skill` input 发送。新增 `GET /api/files/search`、`GET /api/skills`、`GET /api/models`、`POST /api/threads/{tid}/review`、`POST /api/threads/{tid}/compact`；技能缓存 120 秒、模型缓存 300 秒、文件搜索限制 30 项，前端搜索防抖 160ms 并丢弃过期响应，模型列表限高滚动避免操作区被挤出屏幕。对话气泡与列表摘要会把附件引用块还原为干净的文件标签；Android 文件选择器按网页 `accept` 类型选择任意文件。 |
 | v0.6.1 | 文件列表性能优化：服务端改用 `os.scandir`，只对排序后展示的前 500 项执行 `stat()`，普通条目跳过逐项 `resolve()`（仅符号链接解析并校验主目录边界）；实测 316 项目录耗时由约 29ms 降至 3ms，3000 项目录由约 186ms 降至 8ms。前端目录列表增加会话内缓存与后台静默刷新、返回目录时恢复滚动位置，长列表使用 `content-visibility` 降低渲染开销，手动刷新时按钮显示加载动画。Web 静态资源缓存版本更新为 `pocketdex-v0.6.1`。 |
