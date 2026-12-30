@@ -1,6 +1,6 @@
 // PocketDex PWA entry: hash router, shared event socket, theme and auth bootstrap.
 
-import { getToken, clearSession, setUnauthorizedHandler } from './api.js';
+import { getToken, clearSession, setUnauthorizedHandler, syncTokenToAndroid } from './api.js';
 import { EventSocket } from './ws.js';
 import { initTheme } from './theme.js';
 import { parseRoute, navigate } from './router.js';
@@ -35,6 +35,7 @@ function ensureSocket() {
 
 function onSessionChange() {
   dropSocket();
+  syncTokenToAndroid(getToken());
   if (getToken()) ensureSocket();
 }
 
@@ -104,6 +105,7 @@ function setupServiceWorkerUpdates() {
 
 function boot() {
   initTheme();
+  syncTokenToAndroid(getToken());
   setupServiceWorkerUpdates();
   registerServiceWorker();
   window.addEventListener('hashchange', renderRoute);

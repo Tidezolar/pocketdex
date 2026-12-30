@@ -46,6 +46,20 @@ export function SettingsPage({ root, params, ctx }) {
 
         <section class="settings-section">
           <div class="section-head"><span class="section-title">${icon('bell', 16)} 完成通知</span></div>
+          <div class="card" id="native-notify-card" hidden>
+            <div class="setting-row">
+              <div class="setting-main">
+                <div class="setting-title">原生锁屏通知</div>
+                <div class="setting-desc" id="native-notify-desc">在后台保持连接，任务完成时弹出系统通知，无需安装其他 App。</div>
+              </div>
+              <label class="switch"><input type="checkbox" id="native-notify-enabled"><span class="switch-track"></span></label>
+            </div>
+            <div class="setting-actions">
+              <button class="btn btn-primary btn-sm" id="native-notify-permit" type="button" hidden>授予通知权限</button>
+              <button class="btn btn-ghost btn-sm" id="native-notify-test" type="button">发送测试通知</button>
+            </div>
+            <div class="setting-hint" id="native-notify-hint"></div>
+          </div>
           <div class="card" id="push-card">
             <div class="setting-row">
               <div class="setting-main">
@@ -59,7 +73,7 @@ export function SettingsPage({ root, params, ctx }) {
               <button class="btn btn-ghost btn-sm" id="push-test" type="button">发送测试通知</button>
             </div>
           </div>
-          <div class="card">
+          <div class="card" id="ntfy-card">
             <div class="setting-row">
               <div class="setting-main">
                 <div class="setting-title">ntfy 推送</div>
@@ -106,6 +120,8 @@ export function SettingsPage({ root, params, ctx }) {
 
   // -- Android app shell (window.PocketDexAndroid injected by MainActivity) ----
   const androidBridge = window.PocketDexAndroid || null;
+  const nativeNotifyBridge = (androidBridge && typeof androidBridge.setNativeNotificationsEnabled === 'function')
+    ? androidBridge : null;
   if (androidBridge) {
     $('#android-section').hidden = false;
     try {
@@ -115,6 +131,74 @@ export function SettingsPage({ root, params, ctx }) {
     $('#android-server-btn').addEventListener('click', () => {
       try { androidBridge.openServerSettings(); } catch { toast('无法打开服务器设置', 'error'); }
     });
+    if (nativeNotifyBridge) {
+      $('#native-notify-card').hidden = false;
+      $('#push-card').hidden = true;
+      $('#ntfy-card').hidden = true;
+    } else {
+      $('#native-notify-card').hidden = true;
+    }
+  }
+
+  // -- native Android notifications -------------------------------------
+  function refreshNativeNotifyUI() {
+    if (!nativeNotifyBridge) return;
+    let enabled = false;
+    let permitted = false;
+    try {
+      enabled = !!nativeNotifyBridge.getNativeNotificationsEnabled();
+      permitted = !!nativeNotifyBridge.areNativeNotificationsPermitted();
+    } catch { /* ignore */ }
+    $('#native-notify-enabled').checked = enabled;
+    $('#native-notify-test').disabled = !enabled;
+    $('#native-notify-test').hidden = !permitted;
+    $('#native-notify-permit').hidden = permitted;
+    const hint = $('#native-notify-hint');
+    if (!enabled) {
+      hint.textContent = '已关闭。开启后通知栏会出现一条常驻后台通知，这是 Android 保持后台连接所必需的。';
+    } else if (!permitted) {
+      hint.textContent = '尚未允许系统通知权限。点击「授予通知权限」或在系统设置中允许 PocketDex 发送通知，锁屏时才能弹出提醒。';
+    } else {
+      hint.textContent = '已开启。任务完成、失败或中断时会弹出系统通知，点击可直接进入对应对话。若锁屏后长时间收不到，请在系统设置中允许 PocketDex 后台运行。';
+    }
+  }
+  if (nativeNotifyBridge) {
+    $('#native-notify-enabled').addEventListener('change', (event) => {
+      try {
+        nativeNotifyBridge.setNativeNotificationsEnabled(!!event.target.checked);
+      } catch {
+        toast('设置失败，请重试', 'error');
+      }
+      setTimeout(refreshNativeNotifyUI, 250);
+    });
+    $('#native-notify-permit').addEventListener('click', () => {
+      try {
+        nativeNotifyBridge.requestNativeNotificationPermission();
+      } catch {
+        toast('无法申请通知权限', 'error');
+      }
+      setTimeout(refreshNativeNotifyUI, 600);
+    });
+    $('#native-notify-test').addEventListener('click', () => {
+      try {
+        if (!nativeNotifyBridge.getNativeNotificationsEnabled()) {
+          toast('请先开启原生锁屏通知', 'info');
+          return;
+        }
+        if (!nativeNotifyBridge.areNativeNotificationsPermitted()) {
+          nativeNotifyBridge.requestNativeNotificationPermission();
+          toast('请先允许系统通知权限', 'info');
+          return;
+        }
+        const ok = !!nativeNotifyBridge.testNativeNotification();
+        toast(ok ? '测试通知已发送，请查看通知栏或锁屏' : '发送失败，请在系统设置中允许通知', ok ? 'success' : 'error', 3200);
+      } catch {
+        toast('测试通知发送失败', 'error');
+      }
+    });
+    window.addEventListener('pocketdex:notify-permission', refreshNativeNotifyUI);
+    window.addEventListener('pocketdex:visible', refreshNativeNotifyUI);
+    refreshNativeNotifyUI();
   }
 
   // -- theme -----------------------------------------------------------
@@ -222,7 +306,9 @@ export function SettingsPage({ root, params, ctx }) {
     pushSubscription = await currentPushSubscription();
     if (destroyed) return;
     if (androidBridge) {
-      desc.textContent = 'Android 应用内不支持浏览器 Web Push，请使用下方的 ntfy 推送配合 ntfy App 接收锁屏通知。';
+      desc.textContent = nativeNotifyBridge
+        ? 'Android 应用请使用上方的原生锁屏通知，无需浏览器 Web Push。'
+        : '当前 Android 客户端版本较旧，不支持原生通知。请更新 PocketDex APK；临时仍可使用下方 ntfy 推送。';
       enableBtn.hidden = true; disableBtn.hidden = true;
       return;
     }
@@ -359,6 +445,12 @@ export function SettingsPage({ root, params, ctx }) {
   if (params.add === '1') setTimeout(openAddProject, 250);
 
   return {
-    unmount() { destroyed = true; },
+    unmount() {
+      destroyed = true;
+      if (nativeNotifyBridge) {
+        window.removeEventListener('pocketdex:notify-permission', refreshNativeNotifyUI);
+        window.removeEventListener('pocketdex:visible', refreshNativeNotifyUI);
+      }
+    },
   };
 }

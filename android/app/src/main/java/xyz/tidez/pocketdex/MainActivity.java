@@ -1,15 +1,18 @@
 package xyz.tidez.pocketdex;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -42,8 +45,11 @@ import java.util.Locale;
  */
 @SuppressWarnings("deprecation")
 public class MainActivity extends Activity {
+    static final String EXTRA_THREAD_ID = "pocketdex_thread_id";
     private static final int REQUEST_FILE = 1001;
     private static final int REQUEST_SETUP = 1002;
+    private static final int REQUEST_NOTIFICATIONS = 1003;
+    private static volatile boolean activityAlive = false;
 
     private WebView webView;
     private View contentRoot;
@@ -53,14 +59,22 @@ public class MainActivity extends Activity {
     private ProgressBar progressBar;
     private String baseUrl = "";
     private String errorUrl = "";
+    private String pendingThreadId = "";
     private ValueCallback<Uri[]> pendingFileCallback;
     private boolean connectingTunnel;
     private boolean resumedOnce;
+    private boolean askedNotificationPermission;
+
+    static boolean isActivityAlive() {
+        return activityAlive;
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        activityAlive = true;
         baseUrl = ServerConfig.getBaseUrl(this);
+        pendingThreadId = threadIdFromIntent(getIntent());
         if (baseUrl.isEmpty()) {
             startActivity(new Intent(this, SetupActivity.class));
             finish();
@@ -91,12 +105,27 @@ public class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         baseUrl = ServerConfig.getBaseUrl(this);
-        if (!baseUrl.isEmpty() && webView != null) loadStartUrl();
+        String threadId = threadIdFromIntent(intent);
+        if (!baseUrl.isEmpty() && webView != null) {
+            if (!threadId.isEmpty()) {
+                pendingThreadId = threadId;
+                if (ServerConfig.isSshEnabled(this) && !SshTunnel.isConnected() && !connectingTunnel) {
+                    startTunnel(true);
+                } else {
+                    loadThreadUrl();
+                }
+            } else {
+                loadStartUrl();
+            }
+        } else if (!threadId.isEmpty()) {
+            pendingThreadId = threadId;
+        }
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        activityAlive = true;
         if (webView != null) {
             webView.onResume();
             webView.evaluateJavascript("window.dispatchEvent(new Event('pocketdex:visible'))", null);
@@ -108,6 +137,14 @@ public class MainActivity extends Activity {
             // Android may have torn down the SSH session while we were in the background.
             if (errorView.getVisibility() == View.VISIBLE) startTunnel(true);
             else startTunnel(false);
+        }
+        if (ServerConfig.isNativeNotifyEnabled(this)) {
+            if (!ServerConfig.getAuthToken(this).isEmpty()) NotificationService.start(this);
+            if (!askedNotificationPermission && Build.VERSION.SDK_INT >= 33
+                    && !NotificationService.canPostNotifications(this)) {
+                askedNotificationPermission = true;
+                requestNotificationPermission();
+            }
         }
     }
 
@@ -128,7 +165,10 @@ public class MainActivity extends Activity {
             webView.destroy();
             webView = null;
         }
-        if (isFinishing()) SshTunnel.stop();
+        if (isFinishing()) {
+            activityAlive = false;
+            if (!NotificationService.isRunning()) SshTunnel.stop();
+        }
         super.onDestroy();
     }
 
@@ -334,10 +374,80 @@ public class MainActivity extends Activity {
     private void loadWebStartUrl() {
         String url = baseUrl + "/";
         String code = ServerConfig.consumePendingPairCode(this);
+        String threadId = pendingThreadId;
+        pendingThreadId = "";
         if (!code.isEmpty()) url = baseUrl + "/#/pair?code=" + Uri.encode(code);
+        else if (!threadId.isEmpty()) url = baseUrl + "/#/chat?id=" + Uri.encode(threadId);
         hideError();
         progressBar.setVisibility(View.VISIBLE);
         webView.loadUrl(url);
+    }
+
+    private void loadThreadUrl() {
+        String threadId = pendingThreadId;
+        pendingThreadId = "";
+        if (threadId.isEmpty()) return;
+        hideError();
+        progressBar.setVisibility(View.VISIBLE);
+        webView.loadUrl(baseUrl + "/#/chat?id=" + Uri.encode(threadId));
+    }
+
+    private static String threadIdFromIntent(Intent intent) {
+        if (intent == null) return "";
+        String value = intent.getStringExtra(EXTRA_THREAD_ID);
+        return value == null ? "" : value.trim();
+    }
+
+    // -- notification permission -----------------------------------------
+
+    private void requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33 && !NotificationService.canPostNotifications(this)) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQUEST_NOTIFICATIONS);
+        }
+    }
+
+    private void requestNotificationPermissionFromUser() {
+        if (NotificationService.canPostNotifications(this)) return;
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (askedNotificationPermission && !shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)) {
+                openNotificationSettings();
+                return;
+            }
+            askedNotificationPermission = true;
+            requestNotificationPermission();
+        } else {
+            openNotificationSettings();
+        }
+    }
+
+    private void openNotificationSettings() {
+        try {
+            Intent intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+            intent.putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+            startActivity(intent);
+        } catch (Exception error) {
+            try {
+                Intent fallback = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:" + getPackageName()));
+                startActivity(fallback);
+            } catch (Exception ignored) {
+                Toast.makeText(this, "无法打开系统通知设置", Toast.LENGTH_SHORT).show();
+            }
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQUEST_NOTIFICATIONS) {
+            if (ServerConfig.isNativeNotifyEnabled(this) && !ServerConfig.getAuthToken(this).isEmpty()) {
+                NotificationService.start(this);
+            }
+            if (webView != null) {
+                webView.evaluateJavascript(
+                        "window.dispatchEvent(new CustomEvent('pocketdex:notify-permission'))", null);
+            }
+        }
     }
 
     private void retryConnection() {
@@ -531,6 +641,62 @@ public class MainActivity extends Activity {
             String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
             if (!scheme.equals("http") && !scheme.equals("https")) return;
             runOnUiThread(() -> openExternal(uri));
+        }
+
+        // -- native lockscreen notifications -----------------------------
+
+        @JavascriptInterface
+        public void setAuthToken(String token) {
+            final String clean = token == null ? "" : token.trim();
+            final String previous = ServerConfig.getAuthToken(MainActivity.this);
+            ServerConfig.setAuthToken(MainActivity.this, clean);
+            runOnUiThread(() -> {
+                if (clean.isEmpty()) {
+                    NotificationService.stop(MainActivity.this);
+                    return;
+                }
+                if (!clean.equals(previous) && NotificationService.isRunning()) {
+                    NotificationService.stop(MainActivity.this);
+                }
+                if (ServerConfig.isNativeNotifyEnabled(MainActivity.this)) {
+                    NotificationService.start(MainActivity.this);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public boolean getNativeNotificationsEnabled() {
+            return ServerConfig.isNativeNotifyEnabled(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void setNativeNotificationsEnabled(boolean enabled) {
+            ServerConfig.setNativeNotifyEnabled(MainActivity.this, enabled);
+            runOnUiThread(() -> {
+                if (enabled) {
+                    if (!ServerConfig.getAuthToken(MainActivity.this).isEmpty()) {
+                        NotificationService.start(MainActivity.this);
+                    }
+                    requestNotificationPermissionFromUser();
+                } else {
+                    NotificationService.stop(MainActivity.this);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public boolean areNativeNotificationsPermitted() {
+            return NotificationService.canPostNotifications(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void requestNativeNotificationPermission() {
+            runOnUiThread(MainActivity.this::requestNotificationPermissionFromUser);
+        }
+
+        @JavascriptInterface
+        public boolean testNativeNotification() {
+            return NotificationService.showTestNotification(MainActivity.this);
         }
     }
 }

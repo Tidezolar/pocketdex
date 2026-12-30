@@ -189,27 +189,33 @@ assets/        上传图片与缓存的本地图片
 | 组件 | 职责 |
 | --- | --- |
 | `SetupActivity` | 桌面启动入口，同时响应 `pocketdex://setup`、`pocketdex://pair` 深链与「更换服务器」。表单填写服务器地址（可省略 `http://`，`ServerConfig.normalizeBaseUrl` 规范化）与可选 8 位配对码；右上角「粘贴」会把剪贴板内容交给 `applyPairLink()`：识别 `pocketdex://pair?url=…&code=…` 与 `http(s)://host:port/#/pair?code=…` 两种服务器打印的配对链接，自动填入地址与配对码并直接发起连接；不是配对链接时按纯文本填入地址框。点「连接服务器」后请求 `GET /api/health`（连接 6 秒 / 读取 8 秒超时）确认服务可达，保存地址与待用配对码后进入 `MainActivity`。已配置地址时从桌面启动会直接进入应用；深链 `pair?url=…&code=…` 预填并自动连接，`setup?url=…` 只预填地址。v0.4.0 增加 SSH 模式（复选框 + 网关地址 / 端口 / 用户名 / 密码 / 密钥状态）：`applyPairLink()` 识别带 `ssh_host` 的 `pocketdex://pair` 链接，解码 `ssh_key`（URL-safe Base64 的 PEM 私钥）、填好网关与用户名并自动勾选 SSH 模式；`attemptConnect()` 在 SSH 模式下先 `SshTunnel.ensureStarted()` 再探测 `http://127.0.0.1:<localPort>/api/health`，成功后把 SSH 配置与地址写入 `ServerConfig`。v0.5.0 在 SSH 区块新增「目标服务器」（主机 / 端口）与「目标服务器 SSH 用户名」字段：`applyPairLink()` 解析 `ssh_target_host / ssh_target_port / ssh_target_user`（缺失则清空），目标用户名留空时回退到网关用户名，目标端口留空默认 22，非数字或越界给出校验提示；成功后状态提示「（SSH 通道 · 经跳板机）」。 |
-| `MainActivity` | 全屏 WebView 容器：开启 JavaScript / DOM Storage / Database，关闭文件与 content 访问，UA 追加 `PocketDexAndroid/<version>`；启动时加载 `baseUrl + "/"`，若存在一次性待用配对码则改为加载 `/#/pair?code=…`（读出即清除），由 PWA 配对页预填写入。同源导航留在 WebView，其他 http(s) 链接交给系统浏览器；主文档加载失败或 HTTP ≥ 400 时显示原生错误页（重试 / 更换服务器）；返回键在 `canGoBack()` 时走页面历史；实现 `onShowFileChooser`（v0.7.0 起读取网页 `accept` 类型：无类型时用 `*/*`，多类型传入 `EXTRA_MIME_TYPES`，选择器标题「选择文件」，因此可选择图片或任意普通文件）；向页面注入 `window.PocketDexAndroid` JS Bridge。v0.4.0 在 `ServerConfig.isSshEnabled()` 时先经 `startTunnel()` 建好隧道再加载页面；错误页重试、从后台回到前台发现隧道断开时自动重连；Activity finishing 时 `SshTunnel.stop()`。v0.5.0 把 `ssh_target_*` 传给 `SshTunnel.ensureStarted(...)`，错误页在两跳时同时显示目标服务器。 |
+| `MainActivity` | 全屏 WebView 容器：开启 JavaScript / DOM Storage / Database，关闭文件与 content 访问，UA 追加 `PocketDexAndroid/<version>`；启动时加载 `baseUrl + "/"`，若存在一次性待用配对码则改为加载 `/#/pair?code=…`（读出即清除），由 PWA 配对页预填写入。同源导航留在 WebView，其他 http(s) 链接交给系统浏览器；主文档加载失败或 HTTP ≥ 400 时显示原生错误页（重试 / 更换服务器）；返回键在 `canGoBack()` 时走页面历史；实现 `onShowFileChooser`（v0.7.0 起读取网页 `accept` 类型：无类型时用 `*/*`，多类型传入 `EXTRA_MIME_TYPES`，选择器标题「选择文件」，因此可选择图片或任意普通文件）；向页面注入 `window.PocketDexAndroid` JS Bridge。v0.4.0 在 `ServerConfig.isSshEnabled()` 时先经 `startTunnel()` 建好隧道再加载页面；错误页重试、从后台回到前台发现隧道断开时自动重连；Activity finishing 时若通知服务未运行则 `SshTunnel.stop()`。v0.5.0 把 `ssh_target_*` 传给 `SshTunnel.ensureStarted(...)`，错误页在两跳时同时显示目标服务器。v0.10.0 支持通知点击：`onCreate` / `onNewIntent` 读取 `EXTRA_THREAD_ID`，加载 `/#/chat?id=…`（SSH 场景先建隧道再加载），并在 `onResume` 启动原生通知服务与申请 Android 13+ 通知权限。 |
+| `NotificationService` | v0.10.0 原生锁屏通知前台服务（`foregroundServiceType="remoteMessaging"`）：启动后以低优先级常驻通知保持前台，后台线程从 `ServerConfig` 读取设备令牌，直连模式下解析 `baseUrl`（http→ws / https→wss）连接 `/api/ws`，SSH 模式下先调用 `SshTunnel.ensureStarted(...)` 复用隧道再连本机转发端口；原生实现 RFC 6455 握手（`Sec-WebSocket-Protocol: pocketdex.v1, token.<token>`、校验 `Sec-WebSocket-Accept`）与掩码帧收发，处理服务端 Ping/Pong 心跳与应用层 `{"type":"ping"}`，断线按 1s→15s 指数退避重连。收到 `notify` 事件（任务完成 / 失败 / 中断）后，在「任务完成通知」高优先级渠道发布系统通知（标题为 `项目 › 对话`，正文为摘要，点击通过 `PendingIntent` 打开 `MainActivity` 对应对话）；测试通知走同渠道。服务销毁时仅当 Activity 不在前台才关闭共享 SSH 隧道。 |
 | `SshTunnel` | 可选的 SSH 隧道（JSch 2.28.10）：单跳时按 `ServerConfig` 的 SSH 配置登录网关，并用 `setPortForwardingL("127.0.0.1", localPort, "127.0.0.1", 8790)` 转发到服务器 PocketDex 端口；v0.5.0 两跳时先建立跳板机会话并用 `setPortForwardingL("127.0.0.1", 0, targetHost, targetPort)` 自动分配本地桥接端口，再建立到 `127.0.0.1:<bridgePort>` 的目标会话并在其上把 `127.0.0.1:<localPort>` 转发到 `127.0.0.1:8790`（同一受限密钥同时认证跳板机与目标）；同一参数下复用已有会话，参数变化/退出时关闭（先目标后跳板机）；`setServerAliveInterval(15s)`、`CountMax=3` 检测断网；TOFU 方式用 `HostKeyRepository` 校验主机指纹（按主机首次记录 SHA-256 于 SharedPreferences，变化即拒绝）；`describeError()` 把常见 JSch 异常转成中文提示。 |
-| `ServerConfig` | `SharedPreferences`（文件名 `pocketdex`）保存 `base_url`、一次性 `pending_pair_code`、`last_version`，以及 v0.4.0 的 SSH 配置：`ssh_enabled`、`ssh_host`、`ssh_port`、`ssh_user`、`ssh_password`、`ssh_key`（PEM 私钥）、`ssh_local_port`（默认 18790）和按主机保存的主机指纹 `ssh_host_key_<host>`；v0.5.0 增加 `ssh_target_host`、`ssh_target_port`、`ssh_target_user`（空 / 0 表示单跳）；提供 `normalizeBaseUrl` 与同源判断 `originOf`。设备令牌仍由 PWA 保存在 WebView 的 `localStorage` 中，原生层不读取、不保存令牌。 |
+| `ServerConfig` | `SharedPreferences`（文件名 `pocketdex`）保存 `base_url`、一次性 `pending_pair_code`、`last_version`，以及 v0.4.0 的 SSH 配置：`ssh_enabled`、`ssh_host`、`ssh_port`、`ssh_user`、`ssh_password`、`ssh_key`（PEM 私钥）、`ssh_local_port`（默认 18790）和按主机保存的主机指纹 `ssh_host_key_<host>`；v0.5.0 增加 `ssh_target_host`、`ssh_target_port`、`ssh_target_user`（空 / 0 表示单跳）；v0.10.0 增加 `auth_token`（由 WebView 通过 JS Bridge 同步的设备令牌，供后台通知服务鉴权）与 `native_notify_enabled`（原生锁屏通知开关，默认开启）；提供 `normalizeBaseUrl` 与同源判断 `originOf`。设备令牌仍以 WebView 的 `localStorage` 为准，桥接层仅在原生侧保留一份镜像。 |
 
-JS Bridge（`window.PocketDexAndroid`，由 `web/js/pages/settings.js` 调用）：
+JS Bridge（`window.PocketDexAndroid`，由 `web/js/pages/settings.js` 与 `web/js/api.js` 调用）：
 
 | 方法 | 说明 |
 | --- | --- |
 | `isAndroidApp()` | 恒为 `true`，供 PWA 判断运行在 Android 壳内。 |
-| `getVersion()` | 返回应用 `versionName`（如 `0.5.0`）。 |
+| `getVersion()` | 返回应用 `versionName`（如 `0.10.0`）。 |
 | `getServerUrl()` | 返回当前保存的服务器地址。 |
 | `openServerSettings()` | 以 `EXTRA_CHANGE` 打开原生配置页（设置页「更换服务器」），返回后重新加载起始页。 |
 | `reload()` | 重新加载当前页面。 |
+| `setAuthToken(token)` | v0.10.0：把 `localStorage` 中的设备令牌（或空字符串）同步给原生壳，用于后台事件 WebSocket；令牌变化时重启通知服务连接。 |
+| `getNativeNotificationsEnabled()` / `setNativeNotificationsEnabled(enabled)` | v0.10.0：读写原生锁屏通知开关，开启时启动前台服务并请求通知权限，关闭时停止服务。 |
+| `areNativeNotificationsPermitted()` / `requestNativeNotificationPermission()` | v0.10.0：查询与申请系统通知权限（Android 13+ 运行时权限）。 |
+| `testNativeNotification()` | v0.10.0：在本地立即发送一条测试通知，用于验证通知渠道与锁屏展示。 |
 
 前端配合：
 
 - 设置页检测到 `window.PocketDexAndroid` 时显示「Android 应用」区段（`PocketDex for Android vX.Y.Z`）与「更换服务器」按钮；
-- 应用内无浏览器 PushManager，完成通知区段提示改用 ntfy，并隐藏浏览器通知订阅按钮；
+- `web/js/api.js` 在 `setSession` / `clearSession` 以及应用启动时把令牌同步给原生壳；
+- Android v0.10.0+ 的设置页显示「原生锁屏通知」卡片（开关、测试通知、权限/后台限制提示），并隐藏浏览器 Web Push 与 ntfy 配置；旧版 APK 缺少桥接方法时提示更新 APK 并保留 ntfy 回退；
 - 其余页面与移动浏览器共用同一套代码，因此服务端升级后应用内界面自动同步，无需重装 APK。
 
-安全与限制：应用只申请 `INTERNET` 与 `ACCESS_NETWORK_STATE` 权限，`allowBackup=false`；`usesCleartextTraffic=true` 用于 Tailscale / 局域网 / SSH 隧道等自托管明文场景（公网仍应使用 HTTPS）；WebView 关闭文件访问且 JS Bridge 只暴露版本、服务器地址、打开配置页与刷新，不暴露令牌或任意文件访问。图标与启动图由 `tools/make_android_icons.py` 生成（传统 48–192dp、自适应前景 108–432dp、启动图 512px）。
+安全与限制：应用权限为 `INTERNET`、`ACCESS_NETWORK_STATE`、`POST_NOTIFICATIONS`、`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_REMOTE_MESSAGING`（后三项仅用于原生锁屏通知），`allowBackup=false`；`usesCleartextTraffic=true` 用于 Tailscale / 局域网 / SSH 隧道等自托管明文场景（公网仍应使用 HTTPS）；WebView 关闭文件访问；JS Bridge 只暴露版本、服务器地址、配置页、刷新与通知相关操作，不暴露任意文件访问，令牌仅写入应用私有 `SharedPreferences`。图标与启动图由 `tools/make_android_icons.py` 生成（传统 48–192dp、自适应前景 108–432dp、启动图 512px），通知栏小图标为 `drawable/ic_stat_pocketdex.xml`。
 
 ## 11. 手机直连与一键配对（v0.3.0）
 

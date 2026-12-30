@@ -1,6 +1,6 @@
 /* PocketDex service worker: app-shell cache + Web Push + notification click. */
 
-const VERSION = 'pocketdex-v0.9.0';
+const VERSION = 'pocketdex-v0.10.0';
 // 0.7 and older did not listen for controllerchange, so after their cached
 // shell is replaced we reload open pages explicitly to pick up the new JS.
 const LEGACY_SHELL = /^pocketdex-v0\.[0-7](?:\.|$)/;

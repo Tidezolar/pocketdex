@@ -24,6 +24,8 @@ final class ServerConfig {
     private static final String KEY_SSH_TARGET_PORT = "ssh_target_port";
     private static final String KEY_SSH_TARGET_USER = "ssh_target_user";
     private static final String KEY_SSH_HOST_KEY_PREFIX = "ssh_host_key_";
+    private static final String KEY_AUTH_TOKEN = "auth_token";
+    private static final String KEY_NATIVE_NOTIFY_ENABLED = "native_notify_enabled";
 
     static final int DEFAULT_SSH_PORT = 22;
     static final int DEFAULT_SSH_LOCAL_PORT = 18790;
@@ -141,6 +143,27 @@ final class ServerConfig {
 
     static void setSshHostKey(Context context, String endpoint, String fingerprint) {
         prefs(context).edit().putString(KEY_SSH_HOST_KEY_PREFIX + endpoint, fingerprint).commit();
+    }
+
+    // -- native lockscreen notifications ---------------------------------
+
+    /** Device bearer token mirrored from the WebView's localStorage for the background WebSocket. */
+    static String getAuthToken(Context context) {
+        String value = prefs(context).getString(KEY_AUTH_TOKEN, "");
+        return value == null ? "" : value;
+    }
+
+    static void setAuthToken(Context context, String token) {
+        prefs(context).edit().putString(KEY_AUTH_TOKEN, token == null ? "" : token.trim()).commit();
+    }
+
+    /** Native lockscreen notifications are enabled by default once the app is installed/updated. */
+    static boolean isNativeNotifyEnabled(Context context) {
+        return prefs(context).getBoolean(KEY_NATIVE_NOTIFY_ENABLED, true);
+    }
+
+    static void setNativeNotifyEnabled(Context context, boolean enabled) {
+        prefs(context).edit().putBoolean(KEY_NATIVE_NOTIFY_ENABLED, enabled).commit();
     }
 
     static String appVersion(Context context) {

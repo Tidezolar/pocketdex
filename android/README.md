@@ -3,9 +3,9 @@
 PocketDex 的原生 Android 应用壳：首次启动是原生配置页（服务器地址 + 可选的一次性配对码），之后由 WebView 加载服务器下发的 PocketDex 界面，再次启动直接进入应用。界面与 PWA 同源，服务器升级后应用内自动同步；原生层只负责配置、启动与少量桥接。
 
 - 包名：`xyz.tidez.pocketdex`
-- 版本：与仓库根目录 `pocketdex/__init__.py` 的 `VERSION` 保持一致（当前 0.9.0，versionCode 12）
+- 版本：与仓库根目录 `pocketdex/__init__.py` 的 `VERSION` 保持一致（当前 0.10.0，versionCode 13）
 - 系统要求：Android 8.0+（minSdk 26），targetSdk / compileSdk 35
-- 权限：仅 `INTERNET`、`ACCESS_NETWORK_STATE`
+- 权限：`INTERNET`、`ACCESS_NETWORK_STATE`、`POST_NOTIFICATIONS`、`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_REMOTE_MESSAGING`（后三项用于原生锁屏通知）
 - 依赖：仅 `com.github.mwiede:jsch`（SSH 通道，可选的服务器 SSH 转发）
 
 ## 使用
@@ -26,10 +26,10 @@ PocketDex 的原生 Android 应用壳：首次启动是原生配置页（服务�
 
 说明：
 
-- 隧道由 `SshTunnel` 使用 JSch 维护：启动、错误页重试、从后台回到前台且连接已断时自动重连；退出应用（Activity finishing）时关闭隧道。
+- 隧道由 `SshTunnel` 使用 JSch 维护：启动、错误页重试、从后台回到前台且连接已断时自动重连；退出应用（Activity finishing）时在通知服务未运行时关闭隧道。
 - 首次连接会记住 SSH 主机指纹（TOFU，SHA-256 存于私有 SharedPreferences），之后指纹变化会拒绝连接；清除应用数据可重置。
 - 应用允许明文 `http://`，方便配合 Tailscale / 局域网 / SSH 隧道使用；公网访问请使用 HTTPS。
-- 应用内不能使用浏览器 Web Push，设置页会提示改用 ntfy 推送（需另装 ntfy App）。
+- **原生锁屏通知（v0.10.0+）**：无需 ntfy 等额外 App。`NotificationService` 以前台服务（`remoteMessaging`）在后台维持到服务器 `/api/ws` 的原生 WebSocket（SSH 场景自动复用内置隧道并断线重连），监听 `notify` 事件并在任务完成 / 失败 / 中断时弹出系统通知，点击通知直接进入对应对话（`EXTRA_THREAD_ID` → `#/chat?id=…`）。Web 端启动或登录时通过 `PocketDexAndroid.setAuthToken` 把设备令牌同步到原生私有存储；设置页「完成通知」提供开关、权限申请与测试通知。通知渠道分为低优先级常驻后台通知与高优先级任务完成通知；Android 13+ 首次启动会申请 `POST_NOTIFICATIONS`。若系统清理后台导致收不到通知，请在系统设置中允许 PocketDex 后台运行 / 关闭电池优化。
 - WebView 已适配文件选择器：v0.7.0 起按网页 `accept` 类型打开系统文档选择器（不限定类型时可选任意文件），输入区可同时选择图片与普通文件附件；返回键优先走页面历史（对话 → 首页），在首页再按返回退出；服务器不可达时显示原生错误页，可重试或更换服务器。
 - 深链：`pocketdex://setup?url=…` 打开配置页并预填地址；`pocketdex://pair?url=…&code=…` 预填地址和配对码并自动连接；带 `ssh_host / ssh_port / ssh_user / ssh_key` 的 `pocketdex://pair?...` 会同时启用 SSH 通道，带 `ssh_target_host / ssh_target_port / ssh_target_user` 时启用跳板机两跳。
 
@@ -44,13 +44,14 @@ android/
     └── src/main/
         ├── AndroidManifest.xml
         ├── java/xyz/tidez/pocketdex/
-        │   ├── ServerConfig.java                  SharedPreferences 保存服务器地址与 SSH 通道配置
+        │   ├── ServerConfig.java                  SharedPreferences 保存服务器地址、SSH 通道配置、令牌镜像与通知开关
         │   ├── SshTunnel.java                    内置 SSH 隧道（JSch 端口转发 / ProxyJump 两跳 + TOFU 主机指纹）
+        │   ├── NotificationService.java          原生锁屏通知前台服务（后台事件 WebSocket + 系统通知）
         │   ├── SetupActivity.java                 原生配置页（桌面入口 + 深链入口）
-        │   └── MainActivity.java                  WebView 容器 + JS Bridge（PocketDexAndroid）
+        │   └── MainActivity.java                  WebView 容器 + JS Bridge（PocketDexAndroid）+ 通知点击路由
         └── res/
             ├── layout/                            原生配置页与 WebView 布局
-            ├── drawable/ · drawable-nodpi/        按钮/卡片背景、启动图
+            ├── drawable/ · drawable-nodpi/        按钮/卡片背景、启动图、通知栏小图标
             ├── mipmap-*/ · mipmap-anydpi-v26/     启动图标（传统 + 自适应）
             └── values*/ · values-night/ · values-v31/  颜色、字符串、主题（含深色与 Android 12+ 启动屏）
 ```
@@ -84,7 +85,7 @@ keytool -genkeypair -keystore ~/.android/pocketdex-release.jks \
 cd android && ./gradlew assembleRelease
 "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign \
   --ks ~/.android/pocketdex-release.jks --ks-key-alias pocketdex \
-  --out PocketDex-0.9.0.apk app/build/outputs/apk/release/app-release-unsigned.apk
+  --out PocketDex-0.10.0.apk app/build/outputs/apk/release/app-release-unsigned.apk
 ```
 
 ## JS Bridge
@@ -94,13 +95,17 @@ cd android && ./gradlew assembleRelease
 | 方法 | 说明 |
 | --- | --- |
 | `isAndroidApp()` | 恒为 `true` |
-| `getVersion()` | 应用 `versionName`（如 `0.9.0`） |
+| `getVersion()` | 应用 `versionName`（如 `0.10.0`） |
 | `getServerUrl()` | 当前服务器地址 |
 | `openServerSettings()` | 打开原生配置页（更换服务器） |
 | `reload()` | 重新加载当前页面 |
 | `openExternalUrl(url)` | 用系统浏览器打开 `http/https` 链接（用于 PDF/二进制文件「打开 / 下载」） |
+| `setAuthToken(token)` | 同步设备令牌给原生通知服务（空字符串表示已退出） |
+| `getNativeNotificationsEnabled()` / `setNativeNotificationsEnabled(enabled)` | 读取 / 修改原生锁屏通知开关 |
+| `areNativeNotificationsPermitted()` / `requestNativeNotificationPermission()` | 查询 / 申请系统通知权限 |
+| `testNativeNotification()` | 立即发送一条本地测试通知 |
 
-PWA 设置页检测到该对象时会显示「Android 应用」区段；其他页面与移动浏览器共用同一套代码。
+PWA 设置页检测到该对象时会显示「Android 应用」区段；Android v0.10.0+ 同时显示「原生锁屏通知」卡片并隐藏 Web Push / ntfy 配置，旧版 APK 自动回退。其他页面与移动浏览器共用同一套代码。
 
 ## 许可
 

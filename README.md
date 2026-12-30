@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-v0.9.0-2b2b2b">
+  <img alt="version" src="https://img.shields.io/badge/version-v0.10.0-2b2b2b">
   <img alt="python" src="https://img.shields.io/badge/python-3.11%2B-3776ab">
   <img alt="android" src="https://img.shields.io/badge/android-8.0%2B-3ddc84">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-green">
@@ -37,10 +37,10 @@ PocketDex 是一个单用户、自托管的 Web 应用（PWA）：服务跑在�
 - **输入区菜单（v0.7.0）**：输入 `/` 打开快捷命令与技能菜单，支持 `/model`（切换模型与推理强度）、`/review`、`/compact`、`/mention`（等同 `@`）以及直接筛选、选中技能；输入 `@` 搜索并引用当前项目文件。菜单支持键盘上下键 / Enter / Tab / Esc 与触屏点击；文件搜索防抖 160ms、最多返回 30 项，技能与模型列表在服务端缓存，技能列表按项目懒加载，过期响应会被丢弃，避免输入卡顿。
 - **额度与模型切换（v0.9.0）**：首页顶部展示当前模型卡片与 Codex 额度卡片，显示 5 小时 / 每周额度剩余百分比、进度条、重置时间与可用重置次数；额度在任务完成、账号事件与下拉刷新时自动更新，实时额度暂时无法获取时回退显示最近一次本地记录并标注更新时间。模型与推理强度的选择保存在本机、首页与对话页共用，也可在对话输入区的模型 pill 或 `/model` 中切换，下一条新对话轮次生效，支持一键恢复 Codex 默认模型。
 - **命令审批**：Codex 发起审批请求时以底部弹层展示命令与原因，可直接允许或拒绝。
-- **完成通知**：Web Push（VAPID，无第三方服务）与 ntfy 双通道；iOS 需先把 PWA 添加到主屏幕才能收到 Web Push。
+- **完成通知**：Web Push（VAPID，无第三方服务）、ntfy 与 Android 原生锁屏通知三通道；Android 应用无需安装 ntfy 等额外 App，任务完成/失败/中断时直接弹出系统通知；iOS 需先把 PWA 添加到主屏幕才能收到 Web Push。
 - **外观与设置**：跟随系统 / 浅色 / 深色主题；服务器状态、已配对设备、通知设置集中在一个页面。
 - **PWA**：可添加到主屏幕，Service Worker 缓存应用外壳（离线打开界面）；静态资源走 `no-cache` 协商缓存，升级后旧版缓存页面会自动刷新；断线自动重连并在顶部提示。
-- **Android 应用**：`android/` 下的原生 Android 壳（Android 8.0+）：首次启动在原生配置页填写服务器地址与配对码（可留空稍后在应用内配对），之后由 WebView 加载服务器下发的界面，再次启动直接进入应用；设置页提供「更换服务器」，支持 `pocketdex://pair` / `pocketdex://setup` 深链；**内置 SSH 通道**：服务器在校园网 / 内网、只开放 SSH 网关，或需要先登录跳板机时，用 `pocketdex ssh-pair` 生成配对链接，粘贴后自动经 SSH 端口转发连接（跳板机场景用 `--target` 指定目标 sshd，应用内自动完成两跳）；应用内无法用浏览器 Web Push，引导改用 ntfy 推送。
+- **Android 应用**：`android/` 下的原生 Android 壳（Android 8.0+）：首次启动在原生配置页填写服务器地址与配对码（可留空稍后在应用内配对），之后由 WebView 加载服务器下发的界面，再次启动直接进入应用；设置页提供「更换服务器」，支持 `pocketdex://pair` / `pocketdex://setup` 深链；**内置 SSH 通道**：服务器在校园网 / 内网、只开放 SSH 网关，或需要先登录跳板机时，用 `pocketdex ssh-pair` 生成配对链接，粘贴后自动经 SSH 端口转发连接（跳板机场景用 `--target` 指定目标 sshd，应用内自动完成两跳）；**原生锁屏通知（v0.10.0）**：前台服务在后台维持事件 WebSocket（SSH 场景复用内置隧道），监听完成/失败/中断事件并弹出系统通知，点击通知直达对应对话，无需安装任何额外 App。
 
 ## 界面
 
@@ -124,7 +124,7 @@ python3 -m pocketdex pair
 
 除了把 PWA 添加到主屏幕，也可以安装原生 Android 应用 **PocketDex for Android**（包名 `xyz.tidez.pocketdex`，Android 8.0+）。应用只做两件事：提供原生配置页（服务器地址 + 配对码），并用 WebView 承载服务器下发的界面；对话界面与 PWA 同源，服务器升级后应用内界面自动同步，无需重新安装 APK。
 
-1. 在 [Releases](https://github.com/Tidezolar/pocketdex/releases) 下载 APK（`PocketDex-0.9.0.apk`）并安装；首次安装需允许「安装未知来源应用」。
+1. 在 [Releases](https://github.com/Tidezolar/pocketdex/releases) 下载 APK（`PocketDex-0.10.0.apk`）并安装；首次安装需允许「安装未知来源应用」。原生锁屏通知需要 Android 端 v0.10.0 及以上（仅更新一次 APK，之后界面仍随服务器自动升级）。
 2. 在服务器上运行 `python3 -m pocketdex pair`：生成一次性配对码（10 分钟内有效），并同时打印**手机访问地址**、**一键配对链接**（`pocketdex://pair?url=…&code=…`）和网页配对链接（`http://<地址>/#/pair?code=…`）。如果只提示「仅监听 127.0.0.1」，用 `./scripts/install.sh --lan` 让手机可直连（或改用 `--url` 指定公网/Tailscale 地址）。
 3. 把「一键配对链接」复制到手机剪贴板，打开 **PocketDex** 点右上角「粘贴」：应用会自动识别链接、填好服务器地址与配对码并直接连接。也可以手动填写：**服务器地址**（如 `http://192.168.1.10:8790`、`https://dex.example.com`，可省略 `http://`），**配对码**可填可不填（留空则进入应用后在配对页输入），点「连接服务器」。
 4. 应用请求 `GET /api/health` 确认服务器可达后进入应用：已填配对码时自动预填到应用内配对页，默认设备名「Android 手机」（可修改），点「配对并连接」进入首页。之后再次打开应用会直接进入主界面；需要换服务器时，在「设置 → Android 应用 → 更换服务器」回到原生配置页（已预填当前地址）。
@@ -162,8 +162,8 @@ python3 -m pocketdex ssh-pair \
 > - 同一台服务器重复运行 `ssh-pair` 会复用同一密钥；不再需要 SSH 通道时，删除 `~/.ssh/authorized_keys` 中注释为 `pocketdex-android` 的那一行即可收回密钥（该密钥供所有用此服务器 `ssh-pair` 链接配对过的手机共用，另可在设置页逐台撤销设备令牌）。
 > - 手机需要能访问 `--gateway` 指定的地址；单跳 `ssh-pair` 链接需要 PocketDex Android v0.4.0 及以上，带 `--target` 的跳板机链接需要 v0.5.0 及以上。
 
-> - 应用只申请 `INTERNET` 与 `ACCESS_NETWORK_STATE` 权限，允许明文 `http://`（适合 Tailscale / 局域网 / SSH 隧道）；公网访问请用 HTTPS。
-> - 应用内不能使用浏览器 Web Push；锁屏通知请在「设置 → 完成通知」配置 **ntfy**，并安装 ntfy App。
+> - 应用权限：`INTERNET`、`ACCESS_NETWORK_STATE`、`POST_NOTIFICATIONS`、`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_REMOTE_MESSAGING`（后三项仅用于常驻后台连接与锁屏通知）；允许明文 `http://`（适合 Tailscale / 局域网 / SSH 隧道），公网访问请用 HTTPS。
+> - 锁屏通知：Android v0.10.0+ 默认启用「原生锁屏通知」，在「设置 → 完成通知」可开关、授权并发送测试通知，无需安装 ntfy 等额外 App。首次启动会请求系统通知权限；应用通知栏会出现一条低优先级的「PocketDex 后台通知已开启」常驻通知，这是 Android 保持后台连接所必需的。若手机系统清理后台导致收不到通知，请在系统设置中允许 PocketDex 后台运行 / 关闭电池优化。旧版本 APK 仍可在设置页使用 ntfy 回退。
 > - WebView 已适配文件选择器：v0.7.0 起按网页 `accept` 类型打开系统文档选择器（不限定类型时可选任意文件，支持图片与普通文件附件）；返回键优先走页面历史（对话 → 首页），在首页再按返回退出；服务器不可达时显示原生错误页，可「重试」或「更换服务器」。
 > - USB 调试临时连接：`adb reverse tcp:8790 tcp:8790`，服务器地址填 `http://127.0.0.1:8790`。
 > - 深链（`adb shell am start -a android.intent.action.VIEW -d "<链接>"`）：
@@ -212,8 +212,9 @@ monitor_enabled = true      # 关闭后不再后台轮询线程完成状态，�
 
 ## 通知
 
+- **Android 原生锁屏通知（v0.10.0+）**：无需配置服务器，也无需安装额外 App。Android 应用在后台以前台服务保持一条事件 WebSocket 连接（SSH 场景自动复用内置 SSH 隧道并自动重连），收到任务完成 / 失败 / 中断事件后直接弹出系统通知，点击通知打开对应对话。设置页可开关、授予通知权限并发送测试通知；有任务完成时才会弹出高优先级提醒，平时仅保留一条低优先级常驻通知。有些手机系统（如 MIUI / HyperOS、ColorOS、OriginOS 等）默认限制后台，建议在系统设置中允许 PocketDex 后台运行。
 - **Web Push**：服务端自动生成 VAPID 密钥（保存在状态目录）；在设置页点击「开启浏览器通知」订阅，可发送测试通知。iOS 需先「添加到主屏幕」；Android Chrome、桌面浏览器直接可用。
-- **ntfy**：手机锁屏时的替代通道，支持自建或官方 ntfy.sh。在设置页填写服务器地址、Topic 和可选访问令牌即可保存并测试。
+- **ntfy**：手机锁屏时的替代通道，支持自建或官方 ntfy.sh。在设置页填写服务器地址、Topic 和可选访问令牌即可保存并测试（Android v0.10.0+ 已默认改用原生锁屏通知，无需配置）。
 - 无论是否开启推送，任务完成/失败/需要审批时都会通过应用内 WebSocket 实时更新状态。
 
 ## 安全设计
@@ -234,7 +235,7 @@ PocketDex 核心服务（Python / aiohttp，单用户）
         ├─ 配对鉴权 · 设备管理 · 签名资源 URL
         ├─ 核心桥接：项目 / 线程 / 轮次 / 审批 / 通知
         ├─ HTTP API + WebSocket 事件流（/api/ws）
-        ├─ 通知：Web Push（VAPID）+ ntfy
+        ├─ 通知：Web Push（VAPID）+ ntfy + Android 原生锁屏通知
         └─ 内置 PWA（无构建、原生 ES Modules + Service Worker）
         ↕  HTTPS / WebSocket
 手机浏览器 / 添加到主屏幕的 PWA / Android 应用（WebView）
@@ -279,6 +280,7 @@ tools/                图标生成脚本（PWA 与 Android）
 
 | 版本 | 更新内容 |
 | --- | --- |
+| v0.10.0 | Android 原生锁屏通知：新增前台服务 `NotificationService`（`remoteMessaging` 类型），在后台维持到服务器的原生 WebSocket（支持直连 WebSocket 与 wss，SSH 场景自动复用内置隧道并断线重连），监听 `notify` 事件并弹出高优先级系统通知，点击通知通过 `MainActivity` 的 `EXTRA_THREAD_ID` 直达对应对话 `#/chat?id=…`；通知渠道分为低优先级常驻后台通知与任务完成通知。Web 端把设备令牌同步给原生壳（`PocketDexAndroid.setAuthToken`），设置页新增「原生锁屏通知」开关、权限申请与测试通知按钮，Android 下隐藏 Web Push 与 ntfy 配置（旧版 APK 自动回退提示）。Android 13+ 自动申请 `POST_NOTIFICATIONS` 权限。需安装一次 v0.10.0 APK，之后界面仍随服务器自动更新。 |
 | v0.9.0 | 首页新增当前模型卡片与 Codex 额度卡片：展示 5 小时 / 每周额度剩余百分比、进度条、重置时间、额外额度与可用重置次数，任务完成、账号事件、下拉刷新与定时静默刷新时自动更新；模型选择改为全设备持久化，首页与对话输入区共用同一选择并可恢复 Codex 默认模型。新增 `GET /api/account?refresh=1`：实时读取 `account/rateLimits/read` 与 `account/read`（不暴露邮箱），实时请求失败时回退读取 `~/.codex/sessions` 中最近一次 `token_count` 额度快照并标注更新时间；live 结果缓存 30 秒、回退结果缓存 60 秒，监听 `account/rateLimits/updated` / `account/updated` 推送 `account.updated` 事件。 |
 | v0.8.0 | 首页展示跨项目最近对话（最多 10 条，含项目名与运行中状态）；移除项目会真正隐藏（保留对话与文件，重新添加目录恢复）；对话页支持永久删除对话（二次确认，`DELETE /api/threads/{tid}`）。性能与体验：流式回复期间仅做纯文本增量更新，完成后渲染 Markdown 并保持底部滚动；附件并发上传；项目/线程列表加 1.5 秒合并缓存与目录校验去重，目录选择器只解析前 200 个有效子目录，状态与资产签名读取不再深拷贝整份状态；支持 Git worktree / submodule 的 `.git/info/exclude` 隔离上传目录；修复中文标点紧邻 `**` 时粗体显示为字面星号的问题。PWA 静态资源改为 `no-cache` 协商缓存，Service Worker 升级时自动刷新旧版（≤ v0.7）缓存页面。 |
 | v0.7.0 | 对齐桌面端 Codex 的输入区体验并控制性能开销：上传支持任意普通文件（最多 4 个，单个上限 10 MB），普通文件存入资产库后发送时复制到项目目录 `.pocketdex/uploads/` 并以 `@` 路径随消息引用，图片仍走 `localImage`；聊天输入 `/` 打开快捷命令与技能菜单（`/model`、`/review`、`/compact`、`/mention` 及技能筛选），`@` 搜索并引用项目文件；`/model` 可切换模型与推理强度，`/review`、`/compact` 直接触发审查与上下文压缩；选中技能以结构化 `skill` input 发送。新增 `GET /api/files/search`、`GET /api/skills`、`GET /api/models`、`POST /api/threads/{tid}/review`、`POST /api/threads/{tid}/compact`；技能缓存 120 秒、模型缓存 300 秒、文件搜索限制 30 项，前端搜索防抖 160ms 并丢弃过期响应，模型列表限高滚动避免操作区被挤出屏幕。对话气泡与列表摘要会把附件引用块还原为干净的文件标签；Android 文件选择器按网页 `accept` 类型选择任意文件。 |

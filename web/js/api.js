@@ -23,12 +23,22 @@ export function getDevice() {
 export function setSession(token, device) {
   localStorage.setItem(TOKEN_KEY, token);
   localStorage.setItem(DEVICE_KEY, JSON.stringify(device || null));
+  syncTokenToAndroid(token);
 }
 
 export function clearSession() {
   try {
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(DEVICE_KEY);
+  } catch { /* ignore */ }
+  syncTokenToAndroid('');
+}
+
+/** Mirror the device token into the Android shell so its foreground service can use /api/ws. */
+export function syncTokenToAndroid(token) {
+  try {
+    const bridge = window.PocketDexAndroid;
+    if (bridge && typeof bridge.setAuthToken === 'function') bridge.setAuthToken(token || '');
   } catch { /* ignore */ }
 }
 
