@@ -8,13 +8,13 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from pocketdex.app_server import AppServerClient
-from pocketdex.assets import AssetStore
-from pocketdex.bridge import Bridge, BridgeError, validate_thread_id
-from pocketdex.config import Config
-from pocketdex.events import EventBus
-from pocketdex.notifications import Notifier
-from pocketdex.store import Store
+from podex.app_server import AppServerClient
+from podex.assets import AssetStore
+from podex.bridge import Bridge, BridgeError, validate_thread_id
+from podex.config import Config
+from podex.events import EventBus
+from podex.notifications import Notifier
+from podex.store import Store
 from tests.fake_app_server import FakeAppServer, FakeRpcError
 from tests.fake_codex import FakeCodex
 
@@ -29,7 +29,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.state = self.root / "state"
-        self.home_tmp = tempfile.TemporaryDirectory(dir=Path.home(), prefix="pocketdex-test-")
+        self.home_tmp = tempfile.TemporaryDirectory(dir=Path.home(), prefix="podex-test-")
         self.addCleanup(self.home_tmp.cleanup)
         self.home = Path(self.home_tmp.name).resolve()
         self.project_a = self.home / "proj-a"
@@ -39,7 +39,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         (self.home / "plain-dir").mkdir()
         (self.home / "file.txt").write_text("x", encoding="utf-8")
         (self.home / ".hidden").mkdir()
-        self.outside_tmp = tempfile.TemporaryDirectory(prefix="pocketdex-outside-")
+        self.outside_tmp = tempfile.TemporaryDirectory(prefix="podex-outside-")
         self.addCleanup(self.outside_tmp.cleanup)
         self.outside = Path(self.outside_tmp.name).resolve() / "outside"
         self.outside.mkdir()
@@ -59,7 +59,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.codex.add_thread("thr_beta_active", str(self.project_b), "运行中的任务", updated=base - 200,
                               status="active", turns=[active_turn])
         self.codex.add_thread("thr_outside", str(self.outside), "外部目录", updated=base - 50)
-        self.codex.add_thread("thr_nocwd", "/nonexistent/pocketdex/path", "坏目录", updated=base - 60)
+        self.codex.add_thread("thr_nocwd", "/nonexistent/podex/path", "坏目录", updated=base - 60)
 
         self.socket_path = self.root / "app-server.sock"
         self.server = FakeAppServer(self.socket_path, handler=self.codex)

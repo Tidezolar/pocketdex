@@ -7,15 +7,15 @@ import tempfile
 import unittest
 from urllib.parse import parse_qs, urlsplit
 
-from pocketdex.assets import AssetError, AssetStore, sniff_image
-from pocketdex.normalize import (
+from podex.assets import AssetError, AssetStore, sniff_image
+from podex.normalize import (
     normalize_item,
     normalize_turn,
     thread_summary,
     turn_error_text,
     turn_final_text,
 )
-from pocketdex.store import Store
+from podex.store import Store
 
 PNG_BYTES = (
     b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
@@ -198,7 +198,7 @@ class AssetTests(unittest.TestCase):
 
 class BridgeWorktreeTests(unittest.TestCase):
     def test_git_exclude_supports_worktree_git_file(self):
-        from pocketdex.bridge import Bridge
+        from podex.bridge import Bridge
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             repo_git = root / "main.git"
@@ -213,11 +213,11 @@ class BridgeWorktreeTests(unittest.TestCase):
             Bridge._ensure_git_exclude(worktree)
             Bridge._ensure_git_exclude(worktree)
             lines = (repo_git / "info" / "exclude").read_text(encoding="utf-8").splitlines()
-        self.assertEqual(lines.count(".pocketdex/"), 1)
+        self.assertEqual(lines.count(".podex/"), 1)
         self.assertIn("*.log", lines)
 
     def test_git_exclude_ignores_missing_git_dir(self):
-        from pocketdex.bridge import Bridge
+        from podex.bridge import Bridge
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / ".git").write_text("gitdir: /nonexistent/path\n", encoding="utf-8")
@@ -347,7 +347,7 @@ class NormalizeTests(unittest.TestCase):
         self.assertEqual(normalize_item({"type": "dynamicToolCall", "id": "t2", "tool": "calc", "status": "completed"}, self.assets)["name"], "calc")
         collab = normalize_item({"type": "collabAgentToolCall", "id": "t3", "tool": "spawn", "prompt": "do x", "status": "completed"}, self.assets)
         self.assertEqual(collab["name"], "agent.spawn")
-        search = normalize_item({"type": "webSearch", "id": "w1", "query": "pocketdex",
+        search = normalize_item({"type": "webSearch", "id": "w1", "query": "podex",
                                  "action": {"type": "openPage", "url": "https://example.com"}}, self.assets)
         self.assertEqual(search["type"], "web_search")
         self.assertEqual(search["url"], "https://example.com")
@@ -388,9 +388,15 @@ class NormalizeTests(unittest.TestCase):
         row = {
             "id": "t1",
             "cwd": str(self.tmp.name),
-            "preview": "read this file [已上传附件，请直接读取] @.pocketdex/uploads/20261229-225410-ae76-probe-note.txt",
+            "preview": "read this file [已上传附件，请直接读取] @.podex/uploads/20261229-225410-ae76-probe-note.txt",
         }
         self.assertEqual(thread_summary(row)["preview"], "read this file")
+        legacy = {
+            "id": "t3",
+            "cwd": str(self.tmp.name),
+            "preview": "from old version [已上传附件，请直接读取] @.pocketdex/uploads/20261229-225410-old.txt",
+        }
+        self.assertEqual(thread_summary(legacy)["preview"], "from old version")
         normal = {"id": "t2", "cwd": str(self.tmp.name), "preview": "diagnose [已上传附件] failure"}
         self.assertEqual(thread_summary(normal)["preview"], "diagnose [已上传附件] failure")
 

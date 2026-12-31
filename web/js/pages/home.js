@@ -13,7 +13,7 @@ export function HomePage({ root, ctx }) {
       <header class="topbar home-topbar">
         <div class="brand">
           <img class="brand-logo" src="/static/icons/icon-192.png" alt="">
-          <span class="brand-name">PocketDex</span>
+          <span class="brand-name">Podex</span>
         </div>
         <div class="topbar-actions">
           <span class="conn-pill" id="conn-pill"><span class="conn-dot"></span><span class="conn-text">连接中</span></span>
@@ -285,7 +285,7 @@ export function HomePage({ root, ctx }) {
       parts.unshift(`
         <div class="empty-state home-empty">
           <div class="empty-icon">${icon('chat', 26)}</div>
-          <div class="empty-title">开始使用 PocketDex</div>
+          <div class="empty-title">开始使用 Podex</div>
           <div class="empty-sub">先添加一个服务器上的项目目录，然后新建对话。</div>
         </div>`);
     }
@@ -439,8 +439,8 @@ export function HomePage({ root, ctx }) {
   const onVisible = () => {
     if (!destroyed && !accountLoading) loadQuota({ silent: true });
   };
-  window.addEventListener('pocketdex:visible', onVisible);
-  window.addEventListener('pocketdex:online', onVisible);
+  window.addEventListener('podex:visible', onVisible);
+  window.addEventListener('podex:online', onVisible);
   load();
 
   return {
@@ -448,8 +448,8 @@ export function HomePage({ root, ctx }) {
       destroyed = true;
       offEvent();
       offState();
-      window.removeEventListener('pocketdex:visible', onVisible);
-      window.removeEventListener('pocketdex:online', onVisible);
+      window.removeEventListener('podex:visible', onVisible);
+      window.removeEventListener('podex:online', onVisible);
       if (reloadTimer) clearTimeout(reloadTimer);
       if (quotaEventTimer) clearTimeout(quotaEventTimer);
       if (quotaInterval) clearInterval(quotaInterval);

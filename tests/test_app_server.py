@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from pocketdex.app_server import AppServerClient, AppServerDisconnected, AppServerError, RpcError
+from podex.app_server import AppServerClient, AppServerDisconnected, AppServerError, RpcError
 from tests.fake_app_server import FakeAppServer, FakeRpcError
 
 requires_posix = unittest.skipIf(os.name == "nt", "AF_UNIX transport is unavailable on Windows")
@@ -59,13 +59,13 @@ class AppServerClientTests(unittest.IsolatedAsyncioTestCase):
         if method == "item/commandExecution/requestApproval":
             await asyncio.sleep(0.02)
             return {"decision": "accept"}
-        raise RpcError(-32601, f"PocketDex does not support {method}")
+        raise RpcError(-32601, f"Podex does not support {method}")
 
     async def test_handshake_and_multiplexed_calls(self):
         first = self.server.requests[0]
         self.assertEqual(first["method"], "initialize")
-        self.assertEqual(first["params"]["clientInfo"]["name"], "pocketdex")
-        self.assertEqual(first["params"]["clientInfo"]["title"], "PocketDex")
+        self.assertEqual(first["params"]["clientInfo"]["name"], "podex")
+        self.assertEqual(first["params"]["clientInfo"]["title"], "Podex")
         self.assertIn("capabilities", first["params"])
         self.assertTrue(any(m["method"] == "initialized" for m in self.server.notifications_from_client))
         self.assertTrue(self.client.connected)

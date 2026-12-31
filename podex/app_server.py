@@ -3,7 +3,7 @@
 The own-process boundary mirrors QQDEX's ``linux_transport.py``: verify the
 socket link/peer owner, never spawn or replace an app-server, and fail closed
 for server-initiated requests a client does not implement.  Unlike the QQ
-adapter — which opens one short-lived connection per operation — PocketDex
+adapter — which opens one short-lived connection per operation — Podex
 keeps one persistent connection so live turn/item notifications stream to the
 phone, while still multiplexing ordinary RPC calls by request id.
 """
@@ -22,7 +22,7 @@ import struct
 
 from . import APP_NAME, VERSION
 
-log = logging.getLogger("pocketdex.app_server")
+log = logging.getLogger("podex.app_server")
 
 MAX_FRAME = 32 * 1024 * 1024
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -234,7 +234,7 @@ class AppServerClient:
         on_notification=None,
         on_request=None,
         on_state=None,
-        client_name: str = "pocketdex",
+        client_name: str = "podex",
     ):
         self.socket_path = Path(socket_path)
         self.on_notification = on_notification
@@ -256,7 +256,7 @@ class AppServerClient:
     async def start(self) -> None:
         if self._task is None or self._task.done():
             self._stop = False
-            self._task = asyncio.create_task(self._run(), name="pocketdex-app-server")
+            self._task = asyncio.create_task(self._run(), name="podex-app-server")
 
     async def stop(self) -> None:
         self._stop = True

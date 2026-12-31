@@ -1,5 +1,5 @@
 // Top-level build file. The Android app deliberately has no third-party dependencies:
-// it is a native Java shell around the PocketDex PWA served by the user's own server.
+// it is a native Java shell around the Podex PWA served by the user's own server.
 plugins {
     id 'com.android.application' version '8.9.1' apply false
 }

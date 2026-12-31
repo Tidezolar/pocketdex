@@ -92,7 +92,7 @@ export function ProjectPage({ root, params, ctx }) {
   $('#btn-remove').addEventListener('click', async () => {
     const ok = await confirmSheet({
       title: '移除项目',
-      message: `从 PocketDex 项目列表中移除「${name}」？服务器上的文件和历史对话不会被删除，再次添加该目录即可恢复显示。`,
+      message: `从 Podex 项目列表中移除「${name}」？服务器上的文件和历史对话不会被删除，再次添加该目录即可恢复显示。`,
       confirmText: '移除',
       danger: true,
     });

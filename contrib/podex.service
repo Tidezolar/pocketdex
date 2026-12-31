@@ -1,11 +1,11 @@
 [Unit]
-Description=PocketDex - self-hosted Codex mobile web app
+Description=Podex - self-hosted Codex mobile web app
 After=network.target
 
 [Service]
 Type=simple
 WorkingDirectory=__REPO_DIR__
-ExecStart=__PYTHON__ -m pocketdex serve --config %h/.config/pocketdex/config.toml
+ExecStart=__PYTHON__ -m podex serve --config %h/.config/podex/config.toml
 Restart=on-failure
 RestartSec=3
 Environment=PYTHONUNBUFFERED=1

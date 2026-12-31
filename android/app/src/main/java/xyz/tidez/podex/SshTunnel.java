@@ -1,4 +1,4 @@
-package xyz.tidez.pocketdex;
+package xyz.tidez.podex;
 
 import android.content.Context;
 
@@ -14,17 +14,17 @@ import java.security.MessageDigest;
 import java.util.Locale;
 
 /**
- * Optional built-in SSH tunnel for PocketDex servers that are not reachable directly
+ * Optional built-in SSH tunnel for Podex servers that are not reachable directly
  * (campus network, firewall, jump host).
  *
- * Single hop: log into the PocketDex server itself and forward a local loopback port to
+ * Single hop: log into the Podex server itself and forward a local loopback port to
  * 127.0.0.1:8790 on that server.
  *
  * Two hops (ProxyJump style): log into the jump host, open a direct-tcpip channel from the
  * jump host to the target server's sshd, open a second SSH session through that channel,
  * then forward the local loopback port to 127.0.0.1:8790 on the target server. The same
  * restricted key (or password) is used for both hops; the jump host only needs permission
- * to forward to the target's sshd, and the target only to its own PocketDex port.
+ * to forward to the target's sshd, and the target only to its own Podex port.
  *
  * The WebView keeps using http://127.0.0.1:&lt;localPort&gt;.
  */
@@ -34,7 +34,7 @@ final class SshTunnel {
     private static final int SERVER_ALIVE_INTERVAL_MS = 15000;
     private static final int SERVER_ALIVE_COUNT_MAX = 3;
 
-    private static Session session;      // session to the host serving PocketDex (gateway or target)
+    private static Session session;      // session to the host serving Podex (gateway or target)
     private static Session jumpSession;  // optional jump host session
     private static int localPort = -1;
     private static String signature = "";
@@ -72,7 +72,7 @@ final class SshTunnel {
      * @param targetHost   optional final target sshd host reachable from the gateway ("" = single hop)
      * @param targetPort   optional final target sshd port
      * @param targetUser   SSH user on the target (blank = same as gateway user)
-     * @return the local port forwarded to the server's PocketDex port
+     * @return the local port forwarded to the server's Podex port
      */
     static synchronized int ensureStarted(Context context, String host, int port, String user,
                                           String targetHost, int targetPort, String targetUser,
@@ -131,7 +131,7 @@ final class SshTunnel {
         JSch jsch = new JSch();
         boolean useKey = privateKeyPem != null && !privateKeyPem.trim().isEmpty();
         if (useKey) {
-            jsch.addIdentity("pocketdex", privateKeyPem.getBytes(StandardCharsets.UTF_8), null, null);
+            jsch.addIdentity("podex", privateKeyPem.getBytes(StandardCharsets.UTF_8), null, null);
         }
         Session next = jsch.getSession(user, connectHost, connectPort);
         if (useKey) {
@@ -245,7 +245,7 @@ final class SshTunnel {
 
         @Override
         public String getKnownHostsRepositoryID() {
-            return "pocketdex-tofu";
+            return "podex-tofu";
         }
 
         @Override

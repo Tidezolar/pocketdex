@@ -1,7 +1,19 @@
-// PocketDex API client: same-origin fetch with device token from localStorage.
+// Podex API client: same-origin fetch with device token from localStorage.
 
-const TOKEN_KEY = 'pocketdex.token';
-const DEVICE_KEY = 'pocketdex.device';
+const TOKEN_KEY = 'podex.token';
+const DEVICE_KEY = 'podex.device';
+const LEGACY_TOKEN_KEY = 'pocketdex.token';
+const LEGACY_DEVICE_KEY = 'pocketdex.device';
+
+// Carry the existing PocketDex session over after the rename.
+try {
+  if (!localStorage.getItem(TOKEN_KEY) && localStorage.getItem(LEGACY_TOKEN_KEY)) {
+    localStorage.setItem(TOKEN_KEY, localStorage.getItem(LEGACY_TOKEN_KEY));
+  }
+  if (!localStorage.getItem(DEVICE_KEY) && localStorage.getItem(LEGACY_DEVICE_KEY)) {
+    localStorage.setItem(DEVICE_KEY, localStorage.getItem(LEGACY_DEVICE_KEY));
+  }
+} catch { /* private mode */ }
 
 export class ApiError extends Error {
   constructor(message, status = 0, code = 'error') {
@@ -37,7 +49,7 @@ export function clearSession() {
 /** Mirror the device token into the Android shell so its foreground service can use /api/ws. */
 export function syncTokenToAndroid(token) {
   try {
-    const bridge = window.PocketDexAndroid;
+    const bridge = window.PodexAndroid || window.PocketDexAndroid || null;
     if (bridge && typeof bridge.setAuthToken === 'function') bridge.setAuthToken(token || '');
   } catch { /* ignore */ }
 }

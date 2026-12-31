@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate Android launcher icons from the PocketDex brand mark (Pillow required).
+"""Generate Android launcher icons from the Podex brand mark (Pillow required).
 
 Writes:
     android/app/src/main/res/mipmap-*/ic_launcher.png           legacy launcher icon

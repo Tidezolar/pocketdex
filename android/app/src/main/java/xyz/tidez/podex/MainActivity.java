@@ -1,4 +1,4 @@
-package xyz.tidez.pocketdex;
+package xyz.tidez.podex;
 
 import android.Manifest;
 import android.annotation.SuppressLint;
@@ -36,16 +36,16 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Hosts the PocketDex PWA served by the user's own server inside a configured WebView.
+ * Hosts the Podex PWA served by the user's own server inside a configured WebView.
  *
  * The native layer adds the things a browser tab cannot: remembered server address,
  * native error/retry screen, image picker for &lt;input type=file&gt;, deep links,
- * back-button history, edge-to-edge insets and a tiny JS bridge (PocketDexAndroid)
+ * back-button history, edge-to-edge insets and a tiny JS bridge (PodexAndroid)
  * so the PWA Settings page can offer "change server".
  */
 @SuppressWarnings("deprecation")
 public class MainActivity extends Activity {
-    static final String EXTRA_THREAD_ID = "pocketdex_thread_id";
+    static final String EXTRA_THREAD_ID = "podex_thread_id";
     private static final int REQUEST_FILE = 1001;
     private static final int REQUEST_SETUP = 1002;
     private static final int REQUEST_NOTIFICATIONS = 1003;
@@ -128,7 +128,10 @@ public class MainActivity extends Activity {
         activityAlive = true;
         if (webView != null) {
             webView.onResume();
-            webView.evaluateJavascript("window.dispatchEvent(new Event('pocketdex:visible'))", null);
+            // Dispatch both names: Podex for current assets, pocketdex for cached older shells.
+            webView.evaluateJavascript(
+                    "window.dispatchEvent(new Event('podex:visible'));"
+                            + "window.dispatchEvent(new Event('pocketdex:visible'))", null);
         }
         boolean first = !resumedOnce;
         resumedOnce = true;
@@ -207,7 +210,7 @@ public class MainActivity extends Activity {
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
-        s.setUserAgentString(s.getUserAgentString() + " PocketDexAndroid/" + ServerConfig.appVersion(this));
+        s.setUserAgentString(s.getUserAgentString() + " PodexAndroid/" + ServerConfig.appVersion(this));
         if (Build.VERSION.SDK_INT >= 33) {
             s.setAlgorithmicDarkeningAllowed(false);
         } else if (Build.VERSION.SDK_INT >= 29) {
@@ -215,7 +218,10 @@ public class MainActivity extends Activity {
         }
         webView.setBackgroundColor(getColor(R.color.bg));
         webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        webView.addJavascriptInterface(new Bridge(), "PocketDexAndroid");
+        Bridge bridge = new Bridge();
+        webView.addJavascriptInterface(bridge, "PodexAndroid");
+        // Older cached web assets look for the pre-rename bridge name.
+        webView.addJavascriptInterface(bridge, "PocketDexAndroid");
 
         webView.setWebViewClient(new WebViewClient() {
             @Override
@@ -368,7 +374,7 @@ public class MainActivity extends Activity {
                     showError(baseUrl + "/", "SSH 通道连接失败", SshTunnel.describeError(error));
                 });
             }
-        }, "pocketdex-ssh").start();
+        }, "podex-ssh").start();
     }
 
     private void loadWebStartUrl() {
@@ -445,7 +451,8 @@ public class MainActivity extends Activity {
             }
             if (webView != null) {
                 webView.evaluateJavascript(
-                        "window.dispatchEvent(new CustomEvent('pocketdex:notify-permission'))", null);
+                        "window.dispatchEvent(new CustomEvent('podex:notify-permission'));"
+                                + "window.dispatchEvent(new CustomEvent('pocketdex:notify-permission'))", null);
             }
         }
     }
@@ -495,13 +502,14 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * Routes navigations: the configured origin stays inside the WebView, pocketdex://
-     * links go to the native setup flow, everything else opens in the system browser.
+     * Routes navigations: the configured origin stays inside the WebView, podex:// (and
+     * legacy pocketdex://) links go to the native setup flow, everything else opens in
+     * the system browser.
      */
     private boolean handleUri(Uri uri) {
         if (uri == null) return false;
         String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
-        if (scheme.equals("pocketdex")) {
+        if (scheme.equals("podex") || scheme.equals("pocketdex")) {
             Intent intent = new Intent(this, SetupActivity.class);
             intent.setAction(Intent.ACTION_VIEW);
             intent.setData(uri);
@@ -603,7 +611,7 @@ public class MainActivity extends Activity {
 
     // -- JS bridge -------------------------------------------------------
 
-    /** Exposed to the PWA as window.PocketDexAndroid. */
+    /** Exposed to the PWA as window.PodexAndroid. */
     public class Bridge {
         @JavascriptInterface
         public boolean isAndroidApp() {

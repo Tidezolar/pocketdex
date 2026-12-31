@@ -11,15 +11,15 @@ export function PairPage({ root, params, ctx }) {
   }
   const initialCode = (params.code || '').toUpperCase();
   let savedName = '';
-  try { savedName = localStorage.getItem('pocketdex.deviceName') || ''; } catch { /* ignore */ }
+  try { savedName = localStorage.getItem('podex.deviceName') || localStorage.getItem('pocketdex.deviceName') || ''; } catch { /* ignore */ }
   if (!savedName) savedName = guessDeviceName();
 
   root.innerHTML = `
     <div class="page pair-page">
       <main class="pair-main">
         <div class="pair-hero">
-          <img class="pair-logo" src="/static/icons/icon-192.png" alt="PocketDex">
-          <h1>PocketDex</h1>
+          <img class="pair-logo" src="/static/icons/icon-192.png" alt="Podex">
+          <h1>Podex</h1>
           <p class="pair-tagline">在你自己的服务器上，用手机使用 Codex</p>
         </div>
         <form class="pair-card" id="pair-form" novalidate>
@@ -37,7 +37,7 @@ export function PairPage({ root, params, ctx }) {
           </label>
           <div class="form-error" id="pair-error" hidden></div>
           <button class="btn btn-primary btn-block" id="pair-submit" type="submit">配对并连接</button>
-          <p class="pair-help">在服务器上运行 <code>python -m pocketdex pair</code> 生成一次性配对码（10 分钟内有效）。</p>
+          <p class="pair-help">在服务器上运行 <code>python -m podex pair</code> 生成一次性配对码（10 分钟内有效）。</p>
         </form>
       </main>
     </div>`;
@@ -79,7 +79,7 @@ export function PairPage({ root, params, ctx }) {
       const res = await api.pair(code, deviceName);
       const device = res.device || { id: '', name: deviceName };
       setSession(res.token, { id: device.id, name: device.name || deviceName });
-      try { localStorage.setItem('pocketdex.deviceName', deviceName); } catch { /* ignore */ }
+      try { localStorage.setItem('podex.deviceName', deviceName); } catch { /* ignore */ }
       if (ctx.onSessionChange) ctx.onSessionChange();
       navigate('/', { replace: true });
     } catch (error) {

@@ -6,7 +6,7 @@ import tempfile
 import time
 import unittest
 
-from pocketdex.auth import (
+from podex.auth import (
     PAIR_ALPHABET,
     AuthManager,
     RateLimiter,
@@ -19,7 +19,7 @@ from pocketdex.auth import (
     verify_signature,
     verify_token,
 )
-from pocketdex.store import Store
+from podex.store import Store
 
 
 class AuthStoreTests(unittest.TestCase):

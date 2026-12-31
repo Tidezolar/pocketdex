@@ -1,1 +1,1 @@
-"""Test suite for PocketDex (run with ``python -m unittest discover -s tests``)."""
+"""Test suite for Podex (run with ``python -m unittest discover -s tests``)."""

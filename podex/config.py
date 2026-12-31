@@ -1,8 +1,8 @@
-"""Runtime configuration and default paths for PocketDex.
+"""Runtime configuration and default paths for Podex.
 
-Everything is optional: by default PocketDex talks to the current user's
+Everything is optional: by default Podex talks to the current user's
 existing Codex app-server socket, stores state under
-``~/.local/state/pocketdex`` and serves the bundled PWA from the repository.
+``~/.local/state/podex`` and serves the bundled PWA from the repository.
 """
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 import tomllib
 
-from . import APP_ID
+from . import APP_ID, LEGACY_APP_ID
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 REPO_DIR = PACKAGE_DIR.parent
@@ -25,11 +25,22 @@ def default_socket_path() -> Path:
 
 
 def default_config_path() -> Path:
-    return Path(os.environ.get("POCKETDEX_CONFIG") or (Path.home() / ".config" / APP_ID / "config.toml"))
+    env = os.environ.get("PODEX_CONFIG") or os.environ.get("POCKETDEX_CONFIG")
+    if env:
+        return Path(env)
+    primary = Path.home() / ".config" / APP_ID / "config.toml"
+    legacy = Path.home() / ".config" / LEGACY_APP_ID / "config.toml"
+    # Keep existing PocketDex installations working after the rename.
+    return legacy if not primary.exists() and legacy.exists() else primary
 
 
 def default_state_dir() -> Path:
-    return Path(os.environ.get("POCKETDEX_STATE") or (Path.home() / ".local" / "state" / APP_ID))
+    env = os.environ.get("PODEX_STATE") or os.environ.get("POCKETDEX_STATE")
+    if env:
+        return Path(env)
+    primary = Path.home() / ".local" / "state" / APP_ID
+    legacy = Path.home() / ".local" / "state" / LEGACY_APP_ID
+    return legacy if not primary.exists() and legacy.exists() else primary
 
 
 @dataclass
@@ -106,17 +117,20 @@ def load_config(path: Path | str | None = None, **overrides) -> Config:
         setattr(config, key, value)
 
     env_map = {
-        "POCKETDEX_HOST": "host",
-        "POCKETDEX_PORT": "port",
-        "POCKETDEX_SOCKET": "socket_path",
-        "POCKETDEX_STATE": "state_dir",
-        "POCKETDEX_WEB_DIR": "web_dir",
-        "POCKETDEX_PUBLIC_URL": "public_url",
-        "POCKETDEX_POLL_INTERVAL": "poll_interval",
+        "host": ("PODEX_HOST", "POCKETDEX_HOST"),
+        "port": ("PODEX_PORT", "POCKETDEX_PORT"),
+        "socket_path": ("PODEX_SOCKET", "POCKETDEX_SOCKET"),
+        "state_dir": ("PODEX_STATE", "POCKETDEX_STATE"),
+        "web_dir": ("PODEX_WEB_DIR", "POCKETDEX_WEB_DIR"),
+        "public_url": ("PODEX_PUBLIC_URL", "POCKETDEX_PUBLIC_URL"),
+        "poll_interval": ("PODEX_POLL_INTERVAL", "POCKETDEX_POLL_INTERVAL"),
     }
-    for env_name, key in env_map.items():
-        if os.environ.get(env_name):
-            setattr(config, key, _coerce(key, os.environ[env_name]))
+    for key, env_names in env_map.items():
+        for env_name in env_names:
+            value = os.environ.get(env_name)
+            if value:
+                setattr(config, key, _coerce(key, value))
+                break
 
     for key, value in overrides.items():
         if value is None:

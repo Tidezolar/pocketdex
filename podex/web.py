@@ -12,7 +12,7 @@ from urllib.parse import quote, urlsplit
 
 from aiohttp import WSMsgType, web
 
-from . import APP_ID, APP_NAME, PROTOCOL_VERSION, VERSION
+from . import APP_ID, APP_NAME, PROTOCOL_VERSION, VERSION, WS_LEGACY_PROTOCOL, WS_PROTOCOL
 from .assets import AssetError, AssetStore
 from .auth import AuthManager, RateLimiter, consume_pair_code
 from .bridge import Bridge, BridgeError
@@ -21,7 +21,7 @@ from .events import EventBus
 from .notifications import Notifier, ensure_vapid
 from .store import Store
 
-log = logging.getLogger("pocketdex.web")
+log = logging.getLogger("podex.web")
 
 PUBLIC_API = {"/api/info", "/api/health", "/api/pair"}
 MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
@@ -525,7 +525,8 @@ def create_app(
             return _json_error("未登录或凭证已失效", 401, "unauthorized")
         if not origin_allowed(request):
             return _json_error("来源校验失败", 403, "bad_origin")
-        ws = web.WebSocketResponse(heartbeat=30.0, max_msg_size=1024 * 1024, protocols=("pocketdex.v1",))
+        ws = web.WebSocketResponse(heartbeat=30.0, max_msg_size=1024 * 1024,
+                                   protocols=(WS_PROTOCOL, WS_LEGACY_PROTOCOL))
         await ws.prepare(request)
         open_sockets.add(ws)
         queue = bus.subscribe()

@@ -14,7 +14,7 @@ export function SettingsPage({ root, params, ctx }) {
     <div class="page settings-page">
       <header class="topbar">
         <button class="icon-btn" id="btn-back" type="button" aria-label="返回">${icon('back', 22)}</button>
-        <div class="chat-head"><div class="chat-crumb">PocketDex</div><div class="chat-title">设置</div></div>
+        <div class="chat-head"><div class="chat-crumb">Podex</div><div class="chat-title">设置</div></div>
         <span class="topbar-spacer"></span>
       </header>
       <main class="page-body" id="settings-body">
@@ -28,7 +28,7 @@ export function SettingsPage({ root, params, ctx }) {
           <div class="card">
             <div class="setting-row">
               <div class="setting-main">
-                <div class="setting-title">PocketDex for Android <span id="android-version"></span></div>
+                <div class="setting-title">Podex for Android <span id="android-version"></span></div>
                 <div class="setting-desc">当前运行在 Android 应用壳中，可更换要连接的服务器地址。</div>
               </div>
             </div>
@@ -82,7 +82,7 @@ export function SettingsPage({ root, params, ctx }) {
               <label class="switch"><input type="checkbox" id="ntfy-enabled"><span class="switch-track"></span></label>
             </div>
             <label class="field"><span class="field-label">服务器地址</span><input class="input" id="ntfy-url" type="url" placeholder="https://ntfy.sh" autocomplete="off"></label>
-            <label class="field"><span class="field-label">主题（Topic）</span><input class="input" id="ntfy-topic" type="text" placeholder="my-pocketdex" autocomplete="off"></label>
+            <label class="field"><span class="field-label">主题（Topic）</span><input class="input" id="ntfy-topic" type="text" placeholder="my-podex" autocomplete="off"></label>
             <label class="field"><span class="field-label">访问令牌（可选）</span><input class="input" id="ntfy-token" type="password" placeholder="未设置" autocomplete="new-password"></label>
             <div class="setting-actions">
               <button class="btn btn-primary btn-sm" id="ntfy-save" type="button">保存 ntfy 设置</button>
@@ -107,8 +107,8 @@ export function SettingsPage({ root, params, ctx }) {
         </section>
 
         <section class="settings-section about">
-          <div class="about-name">PocketDex <span id="about-version"></span></div>
-          <div class="about-desc">个人自托管的 Codex 移动端应用 · <a href="https://github.com/Tidezolar/pocketdex" target="_blank" rel="noopener noreferrer">GitHub</a></div>
+          <div class="about-name">Podex <span id="about-version"></span></div>
+          <div class="about-desc">个人自托管的 Codex 移动端应用 · <a href="https://github.com/Tidezolar/podex" target="_blank" rel="noopener noreferrer">GitHub</a></div>
         </section>
       </main>
     </div>`;
@@ -118,8 +118,8 @@ export function SettingsPage({ root, params, ctx }) {
   let pushSubscription = null;
   let meData = null;
 
-  // -- Android app shell (window.PocketDexAndroid injected by MainActivity) ----
-  const androidBridge = window.PocketDexAndroid || null;
+  // -- Android app shell (window.PodexAndroid injected by MainActivity) ----
+  const androidBridge = window.PodexAndroid || window.PocketDexAndroid || null;
   const nativeNotifyBridge = (androidBridge && typeof androidBridge.setNativeNotificationsEnabled === 'function')
     ? androidBridge : null;
   if (androidBridge) {
@@ -157,9 +157,9 @@ export function SettingsPage({ root, params, ctx }) {
     if (!enabled) {
       hint.textContent = '已关闭。开启后通知栏会出现一条常驻后台通知，这是 Android 保持后台连接所必需的。';
     } else if (!permitted) {
-      hint.textContent = '尚未允许系统通知权限。点击「授予通知权限」或在系统设置中允许 PocketDex 发送通知，锁屏时才能弹出提醒。';
+      hint.textContent = '尚未允许系统通知权限。点击「授予通知权限」或在系统设置中允许 Podex 发送通知，锁屏时才能弹出提醒。';
     } else {
-      hint.textContent = '已开启。任务完成、失败或中断时会弹出系统通知，点击可直接进入对应对话。若锁屏后长时间收不到，请在系统设置中允许 PocketDex 后台运行。';
+      hint.textContent = '已开启。任务完成、失败或中断时会弹出系统通知，点击可直接进入对应对话。若锁屏后长时间收不到，请在系统设置中允许 Podex 后台运行。';
     }
   }
   if (nativeNotifyBridge) {
@@ -196,8 +196,8 @@ export function SettingsPage({ root, params, ctx }) {
         toast('测试通知发送失败', 'error');
       }
     });
-    window.addEventListener('pocketdex:notify-permission', refreshNativeNotifyUI);
-    window.addEventListener('pocketdex:visible', refreshNativeNotifyUI);
+    window.addEventListener('podex:notify-permission', refreshNativeNotifyUI);
+    window.addEventListener('podex:visible', refreshNativeNotifyUI);
     refreshNativeNotifyUI();
   }
 
@@ -308,7 +308,7 @@ export function SettingsPage({ root, params, ctx }) {
     if (androidBridge) {
       desc.textContent = nativeNotifyBridge
         ? 'Android 应用请使用上方的原生锁屏通知，无需浏览器 Web Push。'
-        : '当前 Android 客户端版本较旧，不支持原生通知。请更新 PocketDex APK；临时仍可使用下方 ntfy 推送。';
+        : '当前 Android 客户端版本较旧，不支持原生通知。请更新 Podex APK；临时仍可使用下方 ntfy 推送。';
       enableBtn.hidden = true; disableBtn.hidden = true;
       return;
     }
@@ -448,8 +448,8 @@ export function SettingsPage({ root, params, ctx }) {
     unmount() {
       destroyed = true;
       if (nativeNotifyBridge) {
-        window.removeEventListener('pocketdex:notify-permission', refreshNativeNotifyUI);
-        window.removeEventListener('pocketdex:visible', refreshNativeNotifyUI);
+        window.removeEventListener('podex:notify-permission', refreshNativeNotifyUI);
+        window.removeEventListener('podex:visible', refreshNativeNotifyUI);
       }
     },
   };

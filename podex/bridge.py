@@ -1,7 +1,7 @@
 """Core bridge: projects, threads, turns, approvals and notifications.
 
 Everything the phone API needs is expressed here on top of an
-:class:`~pocketdex.app_server.AppServerClient`; the HTTP layer stays thin.
+:class:`~podex.app_server.AppServerClient`; the HTTP layer stays thin.
 """
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from .normalize import normalize_item, normalize_turn, thread_summary, turn_erro
 from .notifications import Notifier, strip_markdown
 from .store import Store
 
-log = logging.getLogger("pocketdex.bridge")
+log = logging.getLogger("podex.bridge")
 
 THREAD_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,100}$")
 TERMINAL = ("completed", "failed", "interrupted")
@@ -54,7 +54,7 @@ CATALOG_TTL = 1.5
 MAX_RECENT_THREADS = 10
 MODEL_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,100}$")
 EFFORT_RE = re.compile(r"^[a-z][a-z0-9_-]{0,24}$")
-UPLOAD_REF_DIR = ".pocketdex/uploads"
+UPLOAD_REF_DIR = ".podex/uploads"
 MAX_FILE_VIEW_BYTES = 512 * 1024
 MAX_FILE_LIST = 500
 MARKDOWN_EXTENSIONS = {".md", ".markdown", ".mdown", ".mkd", ".mdx"}
@@ -375,7 +375,7 @@ class Bridge:
         self.client.on_state = self.on_app_state
         await self.client.start()
         if self.config.monitor_enabled:
-            self._monitor_task = asyncio.create_task(self._monitor_loop(), name="pocketdex-monitor")
+            self._monitor_task = asyncio.create_task(self._monitor_loop(), name="podex-monitor")
 
     async def stop(self) -> None:
         self._closed = True
@@ -599,7 +599,7 @@ class Bridge:
     def on_app_request(self, request_id, method: str, params: dict):
         if method in ("item/commandExecution/requestApproval", "item/fileChange/requestApproval"):
             return self._wait_for_approval(request_id, method, params)
-        raise RpcError(-32601, f"PocketDex does not support {method}")
+        raise RpcError(-32601, f"Podex does not support {method}")
 
     async def _wait_for_approval(self, request_id, method: str, params: dict) -> dict:
         self._approval_seq += 1
@@ -1378,13 +1378,13 @@ class Bridge:
         exclude = git_dir / "info" / "exclude"
         try:
             existing = exclude.read_text(encoding="utf-8", errors="ignore") if exclude.exists() else ""
-            if ".pocketdex/" in existing.splitlines():
+            if ".podex/" in existing.splitlines():
                 return
             exclude.parent.mkdir(parents=True, exist_ok=True)
             with exclude.open("a", encoding="utf-8") as stream:
                 if existing and not existing.endswith("\n"):
                     stream.write("\n")
-                stream.write(".pocketdex/\n")
+                stream.write(".podex/\n")
         except OSError:
             pass
 
@@ -1665,7 +1665,7 @@ class Bridge:
         project = Path(cwd).name if cwd else ""
         prefix = {"failed": "⚠️ ", "interrupted": "⏸️ "}.get(status, "")
         breadcrumb = " › ".join(part for part in (project, name or "新对话") if part)
-        title = f"{prefix}{breadcrumb}" if breadcrumb else f"{prefix}PocketDex"
+        title = f"{prefix}{breadcrumb}" if breadcrumb else f"{prefix}Podex"
         answer = turn_final_text(turn_raw)
         if not answer:
             answer = turn_error_text(turn_raw) or ("任务已中断" if status == "interrupted" else "（无文本输出）")

@@ -1,4 +1,4 @@
-package xyz.tidez.pocketdex;
+package xyz.tidez.podex;
 
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -6,10 +6,13 @@ import android.content.pm.PackageInfo;
 import android.net.Uri;
 
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 
-/** Small SharedPreferences wrapper for the PocketDex server address and pending pair code. */
+/** Small SharedPreferences wrapper for the Podex server address and pending pair code. */
 final class ServerConfig {
-    private static final String PREFS = "pocketdex";
+    private static final String PREFS = "podex";
+    private static final String LEGACY_PREFS = "pocketdex";
     private static final String KEY_BASE_URL = "base_url";
     private static final String KEY_PENDING_CODE = "pending_pair_code";
     private static final String KEY_LAST_VERSION = "last_version";
@@ -245,6 +248,32 @@ final class ServerConfig {
     }
 
     private static SharedPreferences prefs(Context context) {
-        return context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        Context app = context.getApplicationContext();
+        SharedPreferences current = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        if (current.getAll().isEmpty()) migrateLegacyPrefs(app, current);
+        return current;
+    }
+
+    /** Copies server URL, SSH tunnel settings and token from the PocketDex preferences file once. */
+    private static void migrateLegacyPrefs(Context app, SharedPreferences current) {
+        SharedPreferences legacy = app.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE);
+        Map<String, ?> all = legacy.getAll();
+        if (all.isEmpty()) return;
+        SharedPreferences.Editor editor = current.edit();
+        for (Map.Entry<String, ?> entry : all.entrySet()) {
+            String key = entry.getKey();
+            Object value = entry.getValue();
+            if (value instanceof String) editor.putString(key, (String) value);
+            else if (value instanceof Boolean) editor.putBoolean(key, (Boolean) value);
+            else if (value instanceof Integer) editor.putInt(key, (Integer) value);
+            else if (value instanceof Long) editor.putLong(key, (Long) value);
+            else if (value instanceof Float) editor.putFloat(key, (Float) value);
+            else if (value instanceof Set<?>) {
+                @SuppressWarnings("unchecked")
+                Set<String> strings = (Set<String>) value;
+                editor.putStringSet(key, strings);
+            }
+        }
+        editor.commit();
     }
 }

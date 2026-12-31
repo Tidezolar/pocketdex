@@ -362,7 +362,7 @@ export function FilePage({ root, params }) {
   bodyEl.addEventListener('click', (event) => {
     const link = event.target.closest('[data-external-file]');
     if (!link) return;
-    const bridge = window.PocketDexAndroid;
+    const bridge = window.PodexAndroid || window.PocketDexAndroid || null;
     if (bridge && typeof bridge.openExternalUrl === 'function') {
       event.preventDefault();
       try {

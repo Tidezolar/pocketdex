@@ -1,6 +1,6 @@
 {
-  "name": "PocketDex",
-  "short_name": "PocketDex",
+  "name": "Podex",
+  "short_name": "Podex",
   "description": "个人自托管的 Codex 移动端应用",
   "id": "/",
   "start_url": "/#/",

@@ -3,7 +3,13 @@
 import { api } from './api.js';
 import { esc, icon, openSheet, toast } from './ui.js';
 
-const MODEL_KEY = 'pocketdex.model.v1';
+const MODEL_KEY = 'podex.model.v1';
+const LEGACY_MODEL_KEY = 'pocketdex.model.v1';
+try {
+  if (!localStorage.getItem(MODEL_KEY) && localStorage.getItem(LEGACY_MODEL_KEY)) {
+    localStorage.setItem(MODEL_KEY, localStorage.getItem(LEGACY_MODEL_KEY));
+  }
+} catch { /* private mode */ }
 export const EFFORT_LABELS = {
   minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '很高', max: '最高', ultra: '超高',
 };
@@ -39,7 +45,7 @@ export function saveModelChoice(choice) {
     else localStorage.removeItem(MODEL_KEY);
   } catch { /* private mode or storage full */ }
   try {
-    window.dispatchEvent(new CustomEvent('pocketdex:model-changed', { detail: cleaned }));
+    window.dispatchEvent(new CustomEvent('podex:model-changed', { detail: cleaned }));
   } catch { /* ignore */ }
   return cleaned;
 }

@@ -19,8 +19,8 @@ from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from pocketdex.config import Config
-from pocketdex.notifications import (
+from podex.config import Config
+from podex.notifications import (
     VAPID_SUBJECT,
     Notifier,
     b64url_decode,
@@ -31,7 +31,7 @@ from pocketdex.notifications import (
     strip_markdown,
     vapid_authorization,
 )
-from pocketdex.store import Store
+from podex.store import Store
 
 
 def make_ua_subscription(endpoint: str = "https://push.example.com/abc") -> tuple[dict, ec.EllipticCurvePrivateKey, bytes]:
@@ -274,7 +274,7 @@ class NotifierDeliveryTests(unittest.IsolatedAsyncioTestCase):
             result = await notifier.test()
             self.assertEqual(result["ntfy"], "ok")
             self.assertEqual(len(self.received), 1)
-            self.assertIn("PocketDex", self.received[0]["json"]["title"])
+            self.assertIn("Podex", self.received[0]["json"]["title"])
         finally:
             await notifier.close()
 

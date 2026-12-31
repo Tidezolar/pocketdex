@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate PocketDex PWA icons with Pillow (no external assets required).
+"""Generate Podex PWA icons with Pillow (no external assets required).
 
 Drawing happens at 4x supersampling and is downscaled with LANCZOS so the
 rounded strokes stay smooth at small sizes.

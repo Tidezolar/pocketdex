@@ -17,7 +17,8 @@
         android:theme="@style/AppTheme"
         android:usesCleartextTraffic="true">
 
-        <!-- Launcher entry + deep links (pocketdex://setup?url=..., pocketdex://pair?url=...&code=...). -->
+        <!-- Launcher entry + deep links (podex://setup?url=..., podex://pair?url=...&code=...;
+             pocketdex:// links from older servers stay supported for upgrades). -->
         <activity
             android:name=".SetupActivity"
             android:exported="true"
@@ -26,6 +27,18 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:host="setup" android:scheme="podex" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:host="pair" android:scheme="podex" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

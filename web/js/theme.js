@@ -1,6 +1,12 @@
 // Theme preference: system / light / dark stored in localStorage.
 
-const KEY = 'pocketdex.theme';
+const KEY = 'podex.theme';
+const LEGACY_KEY = 'pocketdex.theme';
+try {
+  if (!localStorage.getItem(KEY) && localStorage.getItem(LEGACY_KEY)) {
+    localStorage.setItem(KEY, localStorage.getItem(LEGACY_KEY));
+  }
+} catch { /* private mode */ }
 const media = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null;
 
 export function getThemePref() {

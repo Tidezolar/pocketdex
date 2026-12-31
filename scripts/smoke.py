@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end smoke check against a running PocketDex instance.
+"""End-to-end smoke check against a running Podex instance.
 
 Runs from the server itself (it talks to ``--base`` over HTTP + WebSocket) and
 exercises the same API the PWA uses.  By default it is read-only: pairing,
@@ -58,7 +58,7 @@ class Smoke:
 
     async def open_ws(self, session: aiohttp.ClientSession) -> aiohttp.ClientWebSocketResponse:
         ws = await session.ws_connect(
-            f"{self.base}/api/ws", protocols=("pocketdex.v1", f"token.{self.token}"), heartbeat=20
+            f"{self.base}/api/ws", protocols=("podex.v1", f"token.{self.token}"), heartbeat=20
         )
         hello = await asyncio.wait_for(ws.receive_json(), 5)
         self.check(hello.get("type") == "hello", "ws hello", f"app={hello.get('app')} protocol={hello.get('protocol')}")
@@ -129,7 +129,7 @@ class Smoke:
             self.check(status == 200 and health.get("ok") is True, "GET /api/health",
                        f"app_server.connected={health.get('app_server', {}).get('connected')}")
             status, info = await self.json(session, "GET", "/api/info")
-            self.check(status == 200 and info.get("app") == "pocketdex", "GET /api/info",
+            self.check(status == 200 and info.get("app") == "podex", "GET /api/info",
                        f"{info.get('name')} {info.get('version')} features={info.get('features')}")
 
             if self.code:
@@ -141,7 +141,7 @@ class Smoke:
                     self.token = paired["token"]
                     self.device = paired.get("device") or {}
             if not self.token:
-                print("no token: pass --code from `python3 -m pocketdex pair`", file=sys.stderr)
+                print("no token: pass --code from `python3 -m podex pair`", file=sys.stderr)
                 return 2
 
             status, me = await self.json(session, "GET", "/api/me")
@@ -195,7 +195,7 @@ class Smoke:
                         self.check(status == 200 and any(t.get("id") == result.get("turn_id") for t in turns),
                                    "turn persisted in history")
                         await self.json(session, "POST", f"/api/threads/{tid}/rename",
-                                        json={"name": result.get("started", {}).get("title") or "PocketDex 冒烟测试"})
+                                        json={"name": result.get("started", {}).get("title") or "Podex 冒烟测试"})
                 if self.args.interrupt_message:
                     print(f"--- interrupt test: {self.args.interrupt_message!r}")
                     await self.run_message(session, ws, self.args.interrupt_message,
@@ -218,9 +218,9 @@ class Smoke:
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="PocketDex live smoke test")
+    parser = argparse.ArgumentParser(description="Podex live smoke test")
     parser.add_argument("--base", default="http://127.0.0.1:8790")
-    parser.add_argument("--code", default="", help="一次性配对码（python3 -m pocketdex pair 生成）")
+    parser.add_argument("--code", default="", help="一次性配对码（python3 -m podex pair 生成）")
     parser.add_argument("--device-name", default="smoke-test")
     parser.add_argument("--message", default="", help="可选：在新建对话里发送一条真实消息并等待完成")
     parser.add_argument("--interrupt-message", default="", help="可选：发送一条长任务并在首个增量后中断")

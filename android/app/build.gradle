@@ -3,16 +3,18 @@ plugins {
 }
 
 android {
-    namespace 'xyz.tidez.pocketdex'
+    namespace 'xyz.tidez.podex'
     compileSdk 35
 
     defaultConfig {
+        // Stable application id from the original PocketDex name: keeping it (and the
+        // signing key) lets existing installs upgrade in place without re-pairing.
         applicationId "xyz.tidez.pocketdex"
         minSdk 26
         targetSdk 35
-        versionCode 13
-        versionName "0.10.0"
-        // The app is a thin client for the user's own PocketDex server: no bundled keys,
+        versionCode 14
+        versionName "0.11.0"
+        // The app is a thin client for the user's own Podex server: no bundled keys,
         // no analytics, no third-party SDKs (JSch is only for the optional SSH tunnel).
     }
 

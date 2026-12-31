@@ -41,6 +41,9 @@ def thread_status(row: dict) -> tuple[str, list]:
     return "unknown", []
 
 
+UPLOAD_REF_PREFIXES = ("@.podex/uploads/", "@.pocketdex/uploads/")
+
+
 def _preview_text(value: str, limit: int) -> str:
     text = str(value or "")
     marker = "[已上传附件，请直接读取]"
@@ -48,7 +51,7 @@ def _preview_text(value: str, limit: int) -> str:
     if idx != -1:
         tail = text[idx + len(marker):].strip()
         lines = [line for line in tail.splitlines() if line.strip()]
-        if lines and all(line.startswith("@.pocketdex/uploads/") for line in lines):
+        if lines and all(any(line.startswith(prefix) for prefix in UPLOAD_REF_PREFIXES) for line in lines):
             text = text[:idx]
     return _one_line(text, limit)
 

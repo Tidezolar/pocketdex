@@ -1,9 +1,9 @@
-/* PocketDex service worker: app-shell cache + Web Push + notification click. */
+/* Podex service worker: app-shell cache + Web Push + notification click. */
 
-const VERSION = 'pocketdex-v0.10.0';
+const VERSION = 'podex-v0.11.0';
 // 0.7 and older did not listen for controllerchange, so after their cached
 // shell is replaced we reload open pages explicitly to pick up the new JS.
-const LEGACY_SHELL = /^pocketdex-v0\.[0-7](?:\.|$)/;
+const LEGACY_SHELL = /^(?:pocketdex|podex)-v0\.(?:[0-7](?:\.|$)|10\.0$)/;
 const SHELL = [
   '/',
   '/manifest.webmanifest',
@@ -114,9 +114,9 @@ self.addEventListener('push', (event) => {
   try {
     data = event.data ? event.data.json() : {};
   } catch (error) {
-    data = { title: 'PocketDex', body: event.data ? event.data.text() : '' };
+    data = { title: 'Podex', body: event.data ? event.data.text() : '' };
   }
-  const title = data.title || 'PocketDex';
+  const title = data.title || 'Podex';
   const options = {
     body: data.body || '',
     icon: data.icon || '/static/icons/icon-192.png',

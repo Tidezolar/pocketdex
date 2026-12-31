@@ -1,6 +1,6 @@
 """Single-user JSON state with cross-process file locking and atomic writes.
 
-The CLI (``pocketdex pair`` / ``pocketdex devices``) and the running service
+The CLI (``podex pair`` / ``podex devices``) and the running service
 share the same state file. Every read reloads when the file changed on disk,
 and every mutation happens under an exclusive lock so a pairing code created
 by the CLI is immediately visible to the service without a restart.
@@ -110,7 +110,7 @@ class Store:
         if not data.get("secret"):
             data["secret"] = secrets.token_hex(32)
         if not data.get("server_name"):
-            data["server_name"] = os.uname().nodename if hasattr(os, "uname") else "pocketdex"
+            data["server_name"] = os.uname().nodename if hasattr(os, "uname") else "podex"
         return data
 
     def _write_disk(self, data: dict) -> None:

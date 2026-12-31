@@ -175,7 +175,7 @@ export function ChatPage({ root, params, ctx }) {
   function updateHeader() {
     const crumb = projectName();
     const title = (thread && thread.title) || '新对话';
-    crumbEl.textContent = crumb || 'PocketDex';
+    crumbEl.textContent = crumb || 'Podex';
     titleEl.textContent = title;
     const displayThread = { status: thread && thread.status, last_turn_status: lastTurnStatus };
     statusEl.innerHTML = running
@@ -345,7 +345,9 @@ export function ChatPage({ root, params, ctx }) {
     if (idx !== -1) {
       const tail = body.slice(idx + marker.length).trim();
       const lines = tail ? tail.split(/\r?\n/).filter((line) => line.trim()) : [];
-      const isUploadBlock = lines.length > 0 && lines.every((line) => line.startsWith('@.pocketdex/uploads/'));
+      const isUploadBlock = lines.length > 0 && lines.every((line) => (
+    line.startsWith('@.podex/uploads/') || line.startsWith('@.pocketdex/uploads/')
+  ));
       if (isUploadBlock) {
         body = body.slice(0, idx).replace(/\s+$/, '');
         for (const ref of lines) {
@@ -850,7 +852,7 @@ export function ChatPage({ root, params, ctx }) {
     loadTopEl.innerHTML = '<div class="list-loading"><span class="spinner"></span>正在加载对话…</div>';
     updateEmptyState();
     if (!threadId) {
-      crumbEl.textContent = projectName() || 'PocketDex';
+      crumbEl.textContent = projectName() || 'Podex';
       titleEl.textContent = '新对话';
       loadTopEl.innerHTML = '';
       updateEmptyState();
@@ -1835,8 +1837,8 @@ export function ChatPage({ root, params, ctx }) {
   const offEvent = ctx.socket ? ctx.socket.on(onSocketEvent) : () => {};
   const offState = ctx.socket ? ctx.socket.onState(onSocketState) : () => {};
   const onVisible = () => { if (ctx.socket) ctx.socket.kick(); if (socketState === 'connected') refreshThreadQuietly(); };
-  window.addEventListener('pocketdex:visible', onVisible);
-  window.addEventListener('pocketdex:online', onVisible);
+  window.addEventListener('podex:visible', onVisible);
+  window.addEventListener('podex:online', onVisible);
 
   updateHeader();
   updateComposer();
@@ -1851,8 +1853,8 @@ export function ChatPage({ root, params, ctx }) {
       destroyed = true;
       offEvent();
       offState();
-      window.removeEventListener('pocketdex:visible', onVisible);
-      window.removeEventListener('pocketdex:online', onVisible);
+      window.removeEventListener('podex:visible', onVisible);
+      window.removeEventListener('podex:online', onVisible);
       if (vv) { vv.removeEventListener('resize', onViewportChange); vv.removeEventListener('scroll', onViewportChange); }
       root.removeEventListener('pointerdown', onRootPointerDown, true);
       if (searchTimer) clearTimeout(searchTimer);

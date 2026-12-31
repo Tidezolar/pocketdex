@@ -1,4 +1,4 @@
-package xyz.tidez.pocketdex;
+package xyz.tidez.podex;
 
 import android.Manifest;
 import android.app.Notification;
@@ -36,17 +36,18 @@ import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
 
 /**
- * Keeps a lightweight PocketDex event WebSocket alive while the app is in the background
+ * Keeps a lightweight Podex event WebSocket alive while the app is in the background
  * (through the built-in SSH tunnel when configured) and turns the server's {@code notify}
  * events into Android system notifications. This gives lockscreen notifications with no
  * third-party push app or external service.
  */
 public class NotificationService extends Service {
+    // Keep the original channel ids so existing installs retain their notification settings.
     static final String CHANNEL_SERVICE = "pocketdex_service";
     static final String CHANNEL_COMPLETION = "pocketdex_completion";
     static final int SERVICE_NOTIFICATION_ID = 8801;
     static final int TEST_NOTIFICATION_ID = 8899;
-    static final String ACTION_TEST_NOTIFY = "xyz.tidez.pocketdex.action.TEST_NOTIFY";
+    static final String ACTION_TEST_NOTIFY = "xyz.tidez.podex.action.TEST_NOTIFY";
 
     private static final int CONNECT_TIMEOUT_MS = 15000;
     private static final int READ_TIMEOUT_MS = 35000;
@@ -102,7 +103,7 @@ public class NotificationService extends Service {
                 .getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm == null) return;
         NotificationChannel service = new NotificationChannel(
-                CHANNEL_SERVICE, "PocketDex 后台通知", NotificationManager.IMPORTANCE_LOW);
+                CHANNEL_SERVICE, "Podex 后台通知", NotificationManager.IMPORTANCE_LOW);
         service.setDescription("保持后台连接以接收任务完成通知");
         service.setShowBadge(false);
         service.setSound(null, null);
@@ -133,13 +134,13 @@ public class NotificationService extends Service {
 
     private static Notification buildOngoing(Context context) {
         Notification.Builder builder = new Notification.Builder(context, CHANNEL_SERVICE)
-                .setSmallIcon(R.drawable.ic_stat_pocketdex)
-                .setContentTitle("PocketDex")
+                .setSmallIcon(R.drawable.ic_stat_podex)
+                .setContentTitle("Podex")
                 .setContentText("后台通知已开启")
                 .setContentIntent(contentIntent(context, null))
                 .setOngoing(true)
                 .setShowWhen(false)
-                .setGroup("pocketdex.service")
+                .setGroup("podex.service")
                 .setCategory(Notification.CATEGORY_SERVICE);
         if (Build.VERSION.SDK_INT >= 31) {
             builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
@@ -152,7 +153,7 @@ public class NotificationService extends Service {
         Context app = context.getApplicationContext();
         ensureChannels(app);
         if (!canPostNotifications(app)) return false;
-        postCompletion(app, "PocketDex 测试通知", "原生锁屏通知工作正常。", "", TEST_NOTIFICATION_ID);
+        postCompletion(app, "Podex 测试通知", "原生锁屏通知工作正常。", "", TEST_NOTIFICATION_ID);
         return true;
     }
 
@@ -163,14 +164,14 @@ public class NotificationService extends Service {
         if (!canPostNotifications(app)) return;
         NotificationManager nm = (NotificationManager) app.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm == null) return;
-        String safeTitle = (title == null || title.isEmpty()) ? "PocketDex" : title;
+        String safeTitle = (title == null || title.isEmpty()) ? "Podex" : title;
         String safeBody = body == null ? "" : body;
         Notification.Builder builder = new Notification.Builder(app, CHANNEL_COMPLETION)
-                .setSmallIcon(R.drawable.ic_stat_pocketdex)
+                .setSmallIcon(R.drawable.ic_stat_podex)
                 .setContentTitle(safeTitle)
                 .setContentText(safeBody)
                 .setStyle(new Notification.BigTextStyle().bigText(safeBody))
-                .setSubText("PocketDex")
+                .setSubText("Podex")
                 .setContentIntent(contentIntent(app, threadId))
                 .setAutoCancel(true)
                 .setCategory(Notification.CATEGORY_MESSAGE)
@@ -178,8 +179,8 @@ public class NotificationService extends Service {
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setShowWhen(true)
                 .setWhen(System.currentTimeMillis());
-        String tag = (threadId == null || threadId.isEmpty()) ? "pocketdex-test" : threadId;
-        builder.setGroup("pocketdex.task." + tag);
+        String tag = (threadId == null || threadId.isEmpty()) ? "podex-test" : threadId;
+        builder.setGroup("podex.task." + tag);
         int id = notificationId > 0 ? notificationId : notifySeq.incrementAndGet();
         try {
             nm.notify(tag, id, builder.build());
@@ -205,7 +206,7 @@ public class NotificationService extends Service {
         }
         if (worker == null || !worker.isAlive()) {
             stopped = false;
-            worker = new Thread(this::runLoop, "pocketdex-notify");
+            worker = new Thread(this::runLoop, "podex-notify");
             worker.start();
         }
         return START_STICKY;
@@ -342,7 +343,7 @@ public class NotificationService extends Service {
                 + "Connection: Upgrade\r\n"
                 + "Sec-WebSocket-Key: " + key + "\r\n"
                 + "Sec-WebSocket-Version: 13\r\n"
-                + "Sec-WebSocket-Protocol: pocketdex.v1, token." + token + "\r\n"
+                + "Sec-WebSocket-Protocol: podex.v1, token." + token + "\r\n"
                 + "\r\n";
         out.write(request.getBytes(StandardCharsets.UTF_8));
         out.flush();
@@ -425,7 +426,7 @@ public class NotificationService extends Service {
         try {
             JSONObject event = new JSONObject(text);
             if (!"notify".equals(event.optString("type", ""))) return;
-            String title = event.optString("title", "PocketDex");
+            String title = event.optString("title", "Podex");
             String body = event.optString("body", "");
             String threadId = event.optString("thread_id", "");
             postCompletion(this, title, body, threadId, 0);

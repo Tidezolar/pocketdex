@@ -187,7 +187,7 @@ class FakeCodex:
             thread = {
                 "id": tid, "sessionId": tid, "name": None, "preview": "", "cwd": cwd,
                 "status": {"type": "idle"}, "createdAt": now, "updatedAt": now, "recencyAt": now,
-                "model": params.get("model") or "gpt-6.1-sol", "source": "pocketdex", "ephemeral": False, "turns": [],
+                "model": params.get("model") or "gpt-6.1-sol", "source": "podex", "ephemeral": False, "turns": [],
             }
             self.threads[tid] = thread
             return {"thread": self._row(thread)}

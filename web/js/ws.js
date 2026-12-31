@@ -49,7 +49,7 @@ export class EventSocket {
     const url = this.url || `${scheme}://${location.host}/api/ws`;
     let ws;
     try {
-      ws = new WebSocket(url, ['pocketdex.v1', `token.${token}`]);
+      ws = new WebSocket(url, ['podex.v1', `token.${token}`]);
     } catch (error) {
       this._scheduleReconnect();
       return;
@@ -145,8 +145,8 @@ export class EventSocket {
 if (typeof document !== 'undefined') {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
-      window.dispatchEvent(new CustomEvent('pocketdex:visible'));
+      window.dispatchEvent(new CustomEvent('podex:visible'));
     }
   });
-  window.addEventListener('online', () => window.dispatchEvent(new CustomEvent('pocketdex:online')));
+  window.addEventListener('online', () => window.dispatchEvent(new CustomEvent('podex:online')));
 }

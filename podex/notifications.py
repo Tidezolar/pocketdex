@@ -13,7 +13,7 @@ import re
 import time
 from urllib.parse import urlsplit
 
-log = logging.getLogger("pocketdex.notifications")
+log = logging.getLogger("podex.notifications")
 
 try:  # cryptography is present on the server (and in CI); keep import optional
     from cryptography.hazmat.primitives import hashes, serialization
@@ -24,7 +24,7 @@ try:  # cryptography is present on the server (and in CI); keep import optional
 except ImportError:  # pragma: no cover
     ec = None
 
-VAPID_SUBJECT = "mailto:pocketdex@localhost"
+VAPID_SUBJECT = "mailto:podex@localhost"
 WEBPUSH_TTL = 24 * 3600
 
 
@@ -302,6 +302,6 @@ class Notifier:
         return "skipped"
 
     async def test(self) -> dict:
-        title = "PocketDex 测试通知"
+        title = "Podex 测试通知"
         body = "通知通道工作正常。"
         return await self.send(title, body, url=self.config.public_url or "/", tags=["white_check_mark"])

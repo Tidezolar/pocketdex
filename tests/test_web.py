@@ -1,4 +1,4 @@
-"""End-to-end HTTP + WebSocket tests for pocketdex.web (POSIX only: uses AF_UNIX fake app-server)."""
+"""End-to-end HTTP + WebSocket tests for podex.web (POSIX only: uses AF_UNIX fake app-server)."""
 from __future__ import annotations
 
 import asyncio
@@ -12,16 +12,16 @@ from urllib.parse import parse_qs, urlsplit
 import aiohttp
 from aiohttp import FormData, WSMsgType, WSServerHandshakeError, web
 
-from pocketdex import VERSION
-from pocketdex.app_server import AppServerClient
-from pocketdex.assets import AssetStore
-from pocketdex.auth import AuthManager, create_pair_code
-from pocketdex.bridge import Bridge
-from pocketdex.config import Config, DEFAULT_WEB_DIR
-from pocketdex.events import EventBus
-from pocketdex.notifications import Notifier
-from pocketdex.store import Store
-from pocketdex.web import create_app
+from podex import VERSION
+from podex.app_server import AppServerClient
+from podex.assets import AssetStore
+from podex.auth import AuthManager, create_pair_code
+from podex.bridge import Bridge
+from podex.config import Config, DEFAULT_WEB_DIR
+from podex.events import EventBus
+from podex.notifications import Notifier
+from podex.store import Store
+from podex.web import create_app
 from tests.fake_app_server import FakeAppServer
 from tests.fake_codex import FakeCodex
 
@@ -39,14 +39,14 @@ class WebApiTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.state = self.root / "state"
-        self.home_tmp = tempfile.TemporaryDirectory(dir=Path.home(), prefix="pocketdex-web-")
+        self.home_tmp = tempfile.TemporaryDirectory(dir=Path.home(), prefix="podex-web-")
         self.addCleanup(self.home_tmp.cleanup)
         self.home = Path(self.home_tmp.name).resolve()
         self.project = self.home / "proj-web"
         self.project.mkdir()
         self.local_image = self.home / "preview.png"
         self.local_image.write_bytes(PNG_BYTES)
-        self.outside_tmp = tempfile.TemporaryDirectory(prefix="pocketdex-web-outside-")
+        self.outside_tmp = tempfile.TemporaryDirectory(prefix="podex-web-outside-")
         self.addCleanup(self.outside_tmp.cleanup)
         self.outside = Path(self.outside_tmp.name).resolve() / "outside"
         self.outside.mkdir()
@@ -126,8 +126,8 @@ class WebApiTests(unittest.IsolatedAsyncioTestCase):
             info = await response.json()
             self.assertEqual(response.headers["Cache-Control"], "no-store")
             self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
-        self.assertEqual(info["app"], "pocketdex")
-        self.assertEqual(info["name"], "PocketDex")
+        self.assertEqual(info["app"], "podex")
+        self.assertEqual(info["name"], "Podex")
         self.assertEqual(info["protocol"], 1)
         self.assertTrue(info["server_name"])
         self.assertEqual(info["features"], {"webpush": True, "ntfy": True, "approvals": True})
@@ -144,26 +144,26 @@ class WebApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("script-src 'self'", response.headers["Content-Security-Policy"])
             self.assertEqual(response.headers["X-Frame-Options"], "DENY")
             self.assertEqual(response.headers["Referrer-Policy"], "no-referrer")
-        self.assertIn("PocketDex", html)
+        self.assertIn("Podex", html)
         self.assertIn('type="module"', html)
         self.assertNotIn("<script>", html)  # no inline scripts under CSP
 
         async with self.session.get(f"{self.base}/pair") as response:
             self.assertEqual(response.status, 200)
-            self.assertIn("PocketDex", await response.text())
+            self.assertIn("Podex", await response.text())
 
         async with self.session.get(f"{self.base}/sw.js") as response:
             self.assertEqual(response.status, 200)
             self.assertEqual(response.headers["Service-Worker-Allowed"], "/")
             self.assertEqual(response.headers["Cache-Control"], "no-cache")
             script = await response.text()
-        self.assertIn("pocketdex-v", script)
+        self.assertIn("podex-v", script)
         self.assertIn("/static/js/app.js", script)
 
         async with self.session.get(f"{self.base}/manifest.webmanifest") as response:
             self.assertEqual(response.status, 200)
             manifest = await response.json()
-        self.assertEqual(manifest["name"], "PocketDex")
+        self.assertEqual(manifest["name"], "Podex")
         self.assertEqual(manifest["display"], "standalone")
 
         async with self.session.get(f"{self.base}/favicon.ico") as response:
@@ -683,7 +683,7 @@ class WebApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(lines[0], "看附件")
         self.assertEqual(lines[1], "")
         self.assertEqual(lines[2], "[已上传附件，请直接读取]")
-        self.assertTrue(lines[3].startswith("@.pocketdex/uploads/"))
+        self.assertTrue(lines[3].startswith("@.podex/uploads/"))
         copied = self.project / lines[3][1:]
         self.assertTrue(copied.is_file())
         self.assertEqual(copied.name.endswith("-note.txt"), True)
@@ -967,19 +967,19 @@ class WebApiTests(unittest.IsolatedAsyncioTestCase):
         token, _ = await self.pair()
         # Unauthorized and cross-origin handshakes are rejected before upgrade.
         with self.assertRaises(WSServerHandshakeError) as ctx:
-            await self.session.ws_connect(f"{self.base}/api/ws", protocols=("pocketdex.v1", "token.pd_bad.token"))
+            await self.session.ws_connect(f"{self.base}/api/ws", protocols=("podex.v1", "token.pd_bad.token"))
         self.assertEqual(ctx.exception.status, 401)
         with self.assertRaises(WSServerHandshakeError) as ctx:
-            await self.session.ws_connect(f"{self.base}/api/ws", protocols=("pocketdex.v1", f"token.{token}"),
+            await self.session.ws_connect(f"{self.base}/api/ws", protocols=("podex.v1", f"token.{token}"),
                                           origin="https://evil.example.com")
         self.assertEqual(ctx.exception.status, 403)
 
-        ws = await self.session.ws_connect(f"{self.base}/api/ws", protocols=("pocketdex.v1", f"token.{token}"))
+        ws = await self.session.ws_connect(f"{self.base}/api/ws", protocols=("podex.v1", f"token.{token}"))
         try:
-            self.assertEqual(ws.protocol, "pocketdex.v1")
+            self.assertEqual(ws.protocol, "podex.v1")
             hello = await asyncio.wait_for(ws.receive_json(), 3)
             self.assertEqual(hello["type"], "hello")
-            self.assertEqual(hello["app"], "pocketdex")
+            self.assertEqual(hello["app"], "podex")
             self.assertEqual(hello["protocol"], 1)
             self.assertTrue(hello["app_server_connected"])
             self.assertEqual(self.bus.subscriber_count(), 1)
@@ -1016,8 +1016,18 @@ class WebApiTests(unittest.IsolatedAsyncioTestCase):
                 await ws.close()
         await self.wait_until(lambda: self.bus.subscriber_count() == 0, timeout=3)
 
+        # Older PocketDex clients still negotiate the legacy subprotocol.
+        ws_legacy = await self.session.ws_connect(f"{self.base}/api/ws", protocols=("pocketdex.v1", f"token.{token}"))
+        try:
+            self.assertEqual(ws_legacy.protocol, "pocketdex.v1")
+            hello_legacy = await asyncio.wait_for(ws_legacy.receive_json(), 3)
+            self.assertEqual(hello_legacy["type"], "hello")
+            self.assertEqual(hello_legacy["app"], "podex")
+        finally:
+            await ws_legacy.close()
+
         # Query-string token fallback (for clients that cannot set subprotocols).
-        ws2 = await self.session.ws_connect(f"{self.base}/api/ws?token={token}", protocols=("pocketdex.v1",))
+        ws2 = await self.session.ws_connect(f"{self.base}/api/ws?token={token}", protocols=("podex.v1",))
         try:
             hello = await asyncio.wait_for(ws2.receive_json(), 3)
             self.assertEqual(hello["type"], "hello")
@@ -1026,7 +1036,7 @@ class WebApiTests(unittest.IsolatedAsyncioTestCase):
         await self.wait_until(lambda: self.bus.subscriber_count() == 0, timeout=3)
 
         # Bearer header fallback.
-        ws3 = await self.session.ws_connect(f"{self.base}/api/ws", protocols=("pocketdex.v1",),
+        ws3 = await self.session.ws_connect(f"{self.base}/api/ws", protocols=("podex.v1",),
                                             headers={"Authorization": f"Bearer {token}"})
         try:
             self.assertEqual((await asyncio.wait_for(ws3.receive_json(), 3))["type"], "hello")
@@ -1038,7 +1048,7 @@ class WebApiTests(unittest.IsolatedAsyncioTestCase):
         token, data = await self.pair()
         await asyncio.to_thread(self.auth.revoke, data["device"]["id"])
         with self.assertRaises(WSServerHandshakeError) as ctx:
-            await self.session.ws_connect(f"{self.base}/api/ws", protocols=("pocketdex.v1", f"token.{token}"))
+            await self.session.ws_connect(f"{self.base}/api/ws", protocols=("podex.v1", f"token.{token}"))
         self.assertEqual(ctx.exception.status, 401)
 
 

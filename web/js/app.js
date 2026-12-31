@@ -1,4 +1,4 @@
-// PocketDex PWA entry: hash router, shared event socket, theme and auth bootstrap.
+// Podex PWA entry: hash router, shared event socket, theme and auth bootstrap.
 
 import { getToken, clearSession, setUnauthorizedHandler, syncTokenToAndroid } from './api.js';
 import { EventSocket } from './ws.js';
@@ -109,8 +109,8 @@ function boot() {
   setupServiceWorkerUpdates();
   registerServiceWorker();
   window.addEventListener('hashchange', renderRoute);
-  window.addEventListener('pocketdex:visible', () => { if (socket) socket.kick(); });
-  window.addEventListener('pocketdex:online', () => { if (socket) socket.kick(); });
+  window.addEventListener('podex:visible', () => { if (socket) socket.kick(); });
+  window.addEventListener('podex:online', () => { if (socket) socket.kick(); });
   if (!location.hash || location.hash === '#' || location.hash === '#/') {
     if (!location.hash) location.replace('#/');
   }

@@ -1,4 +1,4 @@
-// DOM + UI helpers shared by all PocketDex pages.
+// DOM + UI helpers shared by all Podex pages.
 
 export function esc(value) {
   return String(value ?? '')

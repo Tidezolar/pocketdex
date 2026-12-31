@@ -1,4 +1,4 @@
-"""PocketDex command line entry point."""
+"""Podex command line entry point."""
 from __future__ import annotations
 
 import argparse
@@ -63,8 +63,8 @@ def suggest_base_urls(config: Config) -> list[str]:
 
 
 def pair_link(base: str, code: str) -> str:
-    """One-tap deep link understood by PocketDex for Android (pocketdex://pair?...)."""
-    return f"pocketdex://pair?url={quote(base.rstrip('/'), safe='')}&code={code}"
+    """One-tap deep link understood by Podex for Android (podex://pair?...)."""
+    return f"podex://pair?url={quote(base.rstrip('/'), safe='')}&code={code}"
 
 
 def print_pair_targets(base: str, code: str) -> None:
@@ -74,8 +74,10 @@ def print_pair_targets(base: str, code: str) -> None:
     print("提示: Android 应用点「粘贴」可识别一键配对链接；手机浏览器可直接打开网页配对链接。")
 
 
-SSH_KEY_COMMENT = "pocketdex-android"
-SSH_JUMP_KEY_COMMENT = "pocketdex-android-jump"
+SSH_KEY_COMMENT = "podex-android"
+SSH_JUMP_KEY_COMMENT = "podex-android-jump"
+# Lines written by PocketDex (before the rename) are still recognized and upgraded in place.
+SSH_TARGET_COMMENTS = {SSH_KEY_COMMENT, "pocketdex-android"}
 
 
 def format_ttl(ttl: float) -> str:
@@ -139,7 +141,7 @@ def ssh_authorized_key_line(public_line: str, server_port: int, extra_forward: t
                             jump_only: bool = False) -> str:
     """Builds the restricted authorized_keys line for the lane key.
 
-    Target-side lines allow forwarding to the PocketDex port (and, when the server also acts as
+    Target-side lines allow forwarding to the Podex port (and, when the server also acts as
     a jump host, to the final target's sshd). jump_only lines are for a separate jump host and
     only allow forwarding to the final target's sshd.
     """
@@ -168,7 +170,7 @@ def ensure_authorized_key(public_line: str, server_port: int, authorized_keys: P
     placed = False
     for line in old_text.splitlines():
         parts = line.split()
-        is_managed = blob in line and parts and parts[-1] == SSH_KEY_COMMENT
+        is_managed = blob in line and parts and parts[-1] in SSH_TARGET_COMMENTS
         if is_managed:
             if not placed:
                 new_lines.append(desired)
@@ -199,7 +201,7 @@ def ssh_pair_link(host: str, port: int, user: str, local_port: int, code: str, p
     key_b64 = base64.urlsafe_b64encode(pem).decode("ascii").rstrip("=")
     base = f"http://127.0.0.1:{int(local_port)}"
     link = (
-        f"pocketdex://pair?url={quote(base, safe='')}&code={quote(code, safe='')}"
+        f"podex://pair?url={quote(base, safe='')}&code={quote(code, safe='')}"
         f"&ssh_host={quote(host, safe='')}&ssh_port={int(port)}"
         f"&ssh_user={quote(user, safe='')}&ssh_key={key_b64}"
     )
@@ -264,7 +266,7 @@ def cmd_serve(args) -> int:
         banner += "\n  phone url : " + ", ".join(phone_urls)
     print(banner, flush=True)
     if not devices:
-        print("  尚未配对设备：运行 `python -m pocketdex pair` 生成配对码。", flush=True)
+        print("  尚未配对设备：运行 `python -m podex pair` 生成配对码。", flush=True)
     web.run_app(app, host=config.host, port=config.port, print=None, access_log=None, handle_signals=True)
     return 0
 
@@ -344,10 +346,10 @@ def cmd_ssh_pair(args) -> int:
         print("如果跳板机是另一台机器（本机 authorized_keys 不是跳板机的），请把下面这行加入跳板机的 ~/.ssh/authorized_keys：")
         print(jump_line)
         print("如果跳板机与当前服务器是同一台机器 / 同一个账号，上面的授权已自动生效，无需额外操作。")
-    print("一键配对链接（含 SSH 通道配置；复制到手机剪贴板，在 PocketDex Android 应用配置页点「粘贴」）：")
+    print("一键配对链接（含 SSH 通道配置；复制到手机剪贴板，在 Podex Android 应用配置页点「粘贴」）：")
     print(link)
-    print("说明: 手机需能访问该 SSH 网关（例如同一校园网）；链接内含仅可转发到 PocketDex 端口的专用密钥，请勿公开分享。")
-    print("      需要 PocketDex Android v0.5.0 及以上。" if target else "      需要 PocketDex Android v0.4.0 及以上。")
+    print("说明: 手机需能访问该 SSH 网关（例如同一校园网）；链接内含仅可转发到 Podex 端口的专用密钥，请勿公开分享。")
+    print("      需要 Podex Android v0.5.0 及以上。" if target else "      需要 Podex Android v0.4.0 及以上。")
     return 0
 
 
@@ -407,10 +409,10 @@ def cmd_doctor(args) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--config", default=None, help="配置文件路径（默认 ~/.config/pocketdex/config.toml）")
-    common.add_argument("--state", default=None, help="状态目录（默认 ~/.local/state/pocketdex）")
+    common.add_argument("--config", default=None, help="配置文件路径（默认 ~/.config/podex/config.toml）")
+    common.add_argument("--state", default=None, help="状态目录（默认 ~/.local/state/podex）")
 
-    parser = argparse.ArgumentParser(prog="pocketdex", description=f"{APP_NAME} — 自托管 Codex 移动端服务")
+    parser = argparse.ArgumentParser(prog="podex", description=f"{APP_NAME} — 自托管 Codex 移动端服务")
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {VERSION}")
     sub = parser.add_subparsers(dest="command", required=True)
 
